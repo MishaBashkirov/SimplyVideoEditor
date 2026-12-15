@@ -41,6 +41,10 @@ public sealed class TimelineControl : FrameworkElement
     private const double TrackGap = 4.0;
     private const double TrimHandleWidth = 7.0;
     private const double MinClipWidth = 3.0;
+    private const double TransitionJointHitRadius = 25.0;
+
+    /// <summary>Drag-and-drop data format used to drop a Cross-Dissolve from the Transitions tab.</summary>
+    public const string TransitionDragFormat = "SimplyVideoEditor.Transition.CrossDissolve";
 
     private static readonly Brush BackgroundBrush = MakeBrush(0x14, 0x14, 0x14);
     private static readonly Brush RulerBackgroundBrush = MakeBrush(0x20, 0x20, 0x20);
@@ -70,6 +74,14 @@ public sealed class TimelineControl : FrameworkElement
     private static readonly Pen BorderPen = MakePen(Color.FromRgb(0x32, 0x32, 0x32), 1.0);
     private static readonly Pen TickPen = MakePen(Color.FromRgb(0x5A, 0x5A, 0x5A), 1.0);
     private static readonly Pen GridPen = MakePen(Color.FromArgb(24, 255, 255, 255), 1.0);
+    private static readonly Brush TransitionZoneBrush = MakeBrush(0x2E, 0x4F, 0xE3, 0xFF);
+    private static readonly Brush TransitionZoneSelectedBrush = MakeBrush(0x55, 0x4F, 0xE3, 0xFF);
+    private static readonly Brush TransitionBadgeBrush = MakeBrush(0xE8, 0x1F, 0x6F, 0x9E);
+    private static readonly Brush TransitionBadgeSelectedBrush = MakeBrush(0xF2, 0x2F, 0x8F, 0xD0);
+    private static readonly Pen TransitionBadgePen = MakePen(Color.FromRgb(0xBF, 0xE9, 0xFF), 1.2);
+    private static readonly Pen TransitionBadgeSelectedPen = MakePen(Color.FromRgb(0xFF, 0xD2, 0x4D), 2.0);
+    private static readonly Brush TransitionDropFillBrush = MakeBrush(0x38, 0x4F, 0xE3, 0xFF);
+    private static readonly Pen TransitionDropPen = MakePen(Color.FromRgb(0x4F, 0xE3, 0xFF), 2.5);
     private static readonly Typeface UiTypeface = new("Segoe UI");
     private static readonly Typeface MonoTypeface = new("Consolas");
 
@@ -86,6 +98,10 @@ public sealed class TimelineControl : FrameworkElement
     private TimeSpan _dragClipEnd;
     private Track? _dropTrack;
     private TimeSpan _dropTime;
+    private Track? _transitionDropTrack;
+    private TimelineClip? _transitionDropLeft;
+    private TimelineClip? _transitionDropRight;
+    private TimeSpan _transitionDropJointTime;
 
     private enum DragMode
     {
@@ -182,6 +198,8 @@ public sealed class TimelineControl : FrameworkElement
         DrawRuler(drawingContext, width, tracks.Count);
         DrawTracks(drawingContext, width, tracks);
         DrawClips(drawingContext, tracks);
+        DrawTransitionBadges(drawingContext, tracks);
+        DrawTransitionDropHighlight(drawingContext, tracks);
         DrawDropHighlight(drawingContext, tracks);
         DrawPlayhead(drawingContext, height);
     }
@@ -389,6 +407,282 @@ public sealed class TimelineControl : FrameworkElement
         }
 
         dc.Pop();
+    }
+
+    /// <summary>
+    /// Draws a compact "⇄ 1.0s" badge and a tinted overlap zone for every pair of adjacent
+    /// visual clips that currently overlap (a Cross-Dissolve transition).
+    /// </summary>
+    private void DrawTransitionBadges(DrawingContext dc, List<Track> tracks)
+    {
+        var viewModel = _subscribedViewModel;
+        if (viewModel is null)
+        {
+            return;
+        }
+
+        var contentClip = new RectangleGeometry(new Rect(
+            HeaderWidth,
+            RulerHeight,
+            Math.Max(0.0, ActualWidth - HeaderWidth),
+            Math.Max(0.0, ActualHeight - RulerHeight)));
+        dc.PushClip(contentClip);
+
+        for (int i = 0; i < tracks.Count; i++)
+        {
+            var row = GetTrackRect(i, ActualWidth);
+            var ordered = tracks[i].Clips
+                .OrderBy(c => c.StartTime)
+                .ThenBy(c => c.Id)
+                .ToList();
+
+            for (int j = 0; j + 1 < ordered.Count; j++)
+            {
+                var left = ordered[j];
+                var right = ordered[j + 1];
+                if (left is not VideoClip || right is not VideoClip)
+                {
+                    continue;
+                }
+
+                var overlap = left.EndTime - right.StartTime;
+                if (overlap.TotalSeconds < 0.02)
+                {
+                    continue;
+                }
+
+                double x1 = TimeToX(right.StartTime);
+                double x2 = TimeToX(left.EndTime);
+                if (x2 < HeaderWidth || x1 > ActualWidth)
+                {
+                    continue;
+                }
+
+                bool selected = viewModel.IsSelectedTransition(left, right);
+                var zoneRect = new Rect(
+                    x1,
+                    row.Top + 5.5,
+                    Math.Max(2.0, x2 - x1),
+                    Math.Max(4.4, row.Height - 11.0));
+                dc.DrawRectangle(selected ? TransitionZoneSelectedBrush : TransitionZoneBrush, null, zoneRect);
+
+                var badge = GetTransitionBadgeRect(row, left, right);
+                dc.DrawRoundedRectangle(
+                    selected ? TransitionBadgeSelectedBrush : TransitionBadgeBrush,
+                    selected ? TransitionBadgeSelectedPen : TransitionBadgePen,
+                    badge,
+                    4.0,
+                    4.0);
+
+                var text = CreateText(FormatTransitionBadge(overlap), 10.5, ClipTextBrush, UiTypeface);
+                dc.DrawText(
+                    text,
+                    new Point(
+                        badge.Left + (badge.Width - text.Width) / 2.0,
+                        badge.Top + (badge.Height - text.Height) / 2.0));
+            }
+        }
+
+        dc.Pop();
+    }
+
+    private static string FormatTransitionBadge(TimeSpan overlap)
+    {
+        double seconds = Math.Max(0.0, overlap.TotalSeconds);
+        return $"⇄ {seconds.ToString("0.0", CultureInfo.InvariantCulture)}s";
+    }
+
+    private Rect GetTransitionBadgeRect(Rect row, TimelineClip left, TimelineClip right)
+    {
+        double x1 = TimeToX(right.StartTime);
+        double x2 = TimeToX(left.EndTime);
+        double centerX = (x1 + x2) / 2.0;
+
+        var sample = CreateText(
+            FormatTransitionBadge(left.EndTime - right.StartTime),
+            10.5,
+            ClipTextBrush,
+            UiTypeface);
+        double width = Math.Max(48.0, sample.Width + 14.0);
+        double height = 18.0;
+        double minimumLeft = HeaderWidth + 2.0;
+        double maximumLeft = Math.Max(minimumLeft, ActualWidth - width - 2.0);
+        double badgeLeft = Math.Clamp(centerX - width / 2.0, minimumLeft, maximumLeft);
+        return new Rect(badgeLeft, row.Top + (row.Height - height) / 2.0, width, height);
+    }
+
+    private void DrawTransitionDropHighlight(DrawingContext dc, List<Track> tracks)
+    {
+        if (_transitionDropTrack is null ||
+            _transitionDropLeft is null ||
+            _transitionDropRight is null)
+        {
+            return;
+        }
+
+        int index = tracks.IndexOf(_transitionDropTrack);
+        if (index < 0)
+        {
+            return;
+        }
+
+        double x = TimeToX(_transitionDropJointTime);
+        if (x < HeaderWidth || x > ActualWidth)
+        {
+            return;
+        }
+
+        var row = GetTrackRect(index, ActualWidth);
+        double fillLeft = Math.Max(HeaderWidth, x - 30.0);
+        double fillRight = Math.Min(ActualWidth, x + 30.0);
+        if (fillRight > fillLeft)
+        {
+            dc.DrawRectangle(
+                TransitionDropFillBrush,
+                null,
+                new Rect(fillLeft, row.Top, fillRight - fillLeft, row.Height));
+        }
+
+        var frame = new Rect(x - 12.0, row.Top + 2.0, 24.0, Math.Max(4.0, row.Height - 4.0));
+        dc.DrawRoundedRectangle(null, TransitionDropPen, frame, 3.0, 3.0);
+        dc.DrawLine(TransitionDropPen, new Point(x, row.Top - 2.0), new Point(x, row.Bottom + 2.0));
+    }
+
+    private bool HitTestTransitionBadge(Point point, out TimelineClip? left, out TimelineClip? right)
+    {
+        left = null;
+        right = null;
+
+        if (_subscribedViewModel is null || point.X < HeaderWidth || point.Y < RulerHeight)
+        {
+            return false;
+        }
+
+        var tracks = GetOrderedTracks();
+        for (int i = 0; i < tracks.Count; i++)
+        {
+            var row = GetTrackRect(i, ActualWidth);
+            if (point.Y < row.Top || point.Y > row.Bottom)
+            {
+                continue;
+            }
+
+            var ordered = tracks[i].Clips
+                .OrderBy(c => c.StartTime)
+                .ThenBy(c => c.Id)
+                .ToList();
+
+            for (int j = 0; j + 1 < ordered.Count; j++)
+            {
+                var candidateLeft = ordered[j];
+                var candidateRight = ordered[j + 1];
+                if (candidateLeft is not VideoClip || candidateRight is not VideoClip)
+                {
+                    continue;
+                }
+
+                if ((candidateLeft.EndTime - candidateRight.StartTime).TotalSeconds < 0.02)
+                {
+                    continue;
+                }
+
+                if (GetTransitionBadgeRect(row, candidateLeft, candidateRight).Contains(point))
+                {
+                    left = candidateLeft;
+                    right = candidateRight;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Finds the nearest joint between two adjacent video/image clips on the track under
+    /// the pointer when the pointer is within <see cref="TransitionJointHitRadius"/> pixels
+    /// of that joint. Used while dragging a transition from the Transitions tab.
+    /// </summary>
+    private bool FindNearestVisualJoint(
+        Point point,
+        out Track? track,
+        out TimelineClip? left,
+        out TimelineClip? right,
+        out TimeSpan jointTime)
+    {
+        track = null;
+        left = null;
+        right = null;
+        jointTime = TimeSpan.Zero;
+
+        var hoveredTrack = HitTestTrack(point, out _);
+        if (hoveredTrack is null)
+        {
+            return false;
+        }
+
+        var ordered = hoveredTrack.Clips
+            .OrderBy(c => c.StartTime)
+            .ThenBy(c => c.Id)
+            .ToList();
+        double bestDistance = double.MaxValue;
+
+        for (int i = 0; i + 1 < ordered.Count; i++)
+        {
+            var candidateLeft = ordered[i];
+            var candidateRight = ordered[i + 1];
+            if (candidateLeft is not VideoClip || candidateRight is not VideoClip)
+            {
+                continue;
+            }
+
+            var overlap = candidateLeft.EndTime - candidateRight.StartTime;
+            double jointX;
+            TimeSpan candidateTime;
+
+            if (overlap > TimeSpan.Zero)
+            {
+                candidateTime = candidateRight.StartTime + TimeSpan.FromTicks(overlap.Ticks / 2);
+                jointX = (TimeToX(candidateRight.StartTime) + TimeToX(candidateLeft.EndTime)) / 2.0;
+            }
+            else
+            {
+                double leftEndX = TimeToX(candidateLeft.EndTime);
+                double rightStartX = TimeToX(candidateRight.StartTime);
+                if (Math.Abs(point.X - leftEndX) <= Math.Abs(point.X - rightStartX))
+                {
+                    jointX = leftEndX;
+                    candidateTime = candidateLeft.EndTime;
+                }
+                else
+                {
+                    jointX = rightStartX;
+                    candidateTime = candidateRight.StartTime;
+                }
+            }
+
+            double distance = Math.Abs(point.X - jointX);
+            if (distance <= TransitionJointHitRadius && distance < bestDistance)
+            {
+                bestDistance = distance;
+                track = hoveredTrack;
+                left = candidateLeft;
+                right = candidateRight;
+                jointTime = candidateTime;
+            }
+        }
+
+        return track is not null;
+    }
+
+    private void ClearTransitionDropState()
+    {
+        _transitionDropTrack = null;
+        _transitionDropLeft = null;
+        _transitionDropRight = null;
+        _transitionDropJointTime = TimeSpan.Zero;
     }
 
     private void DrawClipBody(DrawingContext dc, Rect row, TimelineClip clip)
@@ -763,6 +1057,15 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        if (HitTestTransitionBadge(point, out var badgeLeft, out var badgeRight) &&
+            badgeLeft is not null && badgeRight is not null)
+        {
+            _subscribedViewModel.SelectTransition(badgeLeft, badgeRight);
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
         var track = HitTestTrack(point, out int rowIndex);
         if (track is null)
         {
@@ -1127,6 +1430,14 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        if (_subscribedViewModel.HasSelectedTransition)
+        {
+            _subscribedViewModel.DeleteSelectedTransition();
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
         if (_subscribedViewModel.SelectedClip is null)
         {
             return;
@@ -1173,6 +1484,12 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        if (HitTestTransitionBadge(point, out _, out _))
+        {
+            Cursor = Cursors.Hand;
+            return;
+        }
+
         var track = HitTestTrack(point, out int rowIndex);
         if (track is null)
         {
@@ -1199,23 +1516,57 @@ public sealed class TimelineControl : FrameworkElement
     {
         base.OnDragOver(e);
 
-        if (_subscribedViewModel is null || !e.Data.GetDataPresent(DataFormats.FileDrop))
+        if (_subscribedViewModel is null)
         {
+            ClearDropState();
             e.Effects = DragDropEffects.None;
             e.Handled = true;
+            InvalidateVisual();
             return;
         }
 
-        var point = e.GetPosition(this);
-        var track = HitTestTrack(point, out _);
-
-        if (track is null && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        if (e.Data.GetDataPresent(TransitionDragFormat))
         {
-            track = _subscribedViewModel.GetDefaultTrackForFile(files[0]);
+            _dropTrack = null;
+            var point = e.GetPosition(this);
+            if (FindNearestVisualJoint(point, out var jointTrack, out var jointLeft, out var jointRight, out var jointTime) &&
+                jointTrack is not null && jointLeft is not null && jointRight is not null)
+            {
+                _transitionDropTrack = jointTrack;
+                _transitionDropLeft = jointLeft;
+                _transitionDropRight = jointRight;
+                _transitionDropJointTime = jointTime;
+                e.Effects = DragDropEffects.Copy;
+            }
+            else
+            {
+                ClearTransitionDropState();
+                e.Effects = DragDropEffects.None;
+            }
+
+            e.Handled = true;
+            InvalidateVisual();
+            return;
         }
 
+        ClearTransitionDropState();
+
+        string[]? files = GetDroppedFiles(e.Data);
+        if (files is null)
+        {
+            _dropTrack = null;
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
+        var point2 = e.GetPosition(this);
+        var hoveredTrack = HitTestTrack(point2, out _);
+        var track = _subscribedViewModel.ResolveDropTrack(files[0], hoveredTrack);
+
         _dropTrack = track;
-        _dropTime = XToTime(point.X);
+        _dropTime = XToTime(point2.X);
         e.Effects = track is null ? DragDropEffects.None : DragDropEffects.Copy;
         e.Handled = true;
         InvalidateVisual();
@@ -1225,6 +1576,7 @@ public sealed class TimelineControl : FrameworkElement
     {
         base.OnDragLeave(e);
         _dropTrack = null;
+        ClearTransitionDropState();
         InvalidateVisual();
         e.Handled = true;
     }
@@ -1233,21 +1585,62 @@ public sealed class TimelineControl : FrameworkElement
     {
         base.OnDrop(e);
 
-        if (_subscribedViewModel is null || e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0)
+        if (_subscribedViewModel is null)
         {
+            ClearDropState();
+            return;
+        }
+
+        if (e.Data.GetDataPresent(TransitionDragFormat))
+        {
+            var transitionPoint = e.GetPosition(this);
+            bool applied = false;
+            if (FindNearestVisualJoint(
+                    transitionPoint,
+                    out _,
+                    out var jointLeft,
+                    out var jointRight,
+                    out _) &&
+                jointLeft is not null &&
+                jointRight is not null)
+            {
+                applied = _subscribedViewModel.ApplyCrossDissolveTransition(jointLeft, jointRight, 1.0);
+            }
+
+            ClearTransitionDropState();
+            InvalidateVisual();
+            e.Handled = true;
+
+            if (!applied)
+            {
+                _subscribedViewModel.StatusMessage = "Отпустите переход на стыке двух видео или изображений (в пределах 25 px)";
+            }
+
+            return;
+        }
+
+        string[]? files = GetDroppedFiles(e.Data);
+        if (files is null)
+        {
+            ClearDropState();
+            InvalidateVisual();
             return;
         }
 
         var point = e.GetPosition(this);
-        var track = HitTestTrack(point, out _) ?? _subscribedViewModel.GetDefaultTrackForFile(files[0]);
-        if (track is null)
-        {
-            return;
-        }
-
+        var hoveredTrack = HitTestTrack(point, out _);
         var insertTime = XToTime(point.X);
+        Track? currentTrack = hoveredTrack;
+
         foreach (var file in files)
         {
+            var track = _subscribedViewModel.ResolveDropTrack(file, currentTrack);
+            if (track is null)
+            {
+                continue;
+            }
+
+            currentTrack = track;
             var clip = _subscribedViewModel.AddClip(file, track, insertTime);
             if (clip is not null)
             {
@@ -1255,9 +1648,28 @@ public sealed class TimelineControl : FrameworkElement
             }
         }
 
-        _dropTrack = null;
+        ClearDropState();
         InvalidateVisual();
         e.Handled = true;
+    }
+
+    private void ClearDropState()
+    {
+        _dropTrack = null;
+        _dropTime = TimeSpan.Zero;
+        ClearTransitionDropState();
+    }
+
+    private static string[]? GetDroppedFiles(IDataObject data)
+    {
+        if (data.GetDataPresent(DataFormats.FileDrop) &&
+            data.GetData(DataFormats.FileDrop) is string[] files &&
+            files.Length > 0)
+        {
+            return files;
+        }
+
+        return null;
     }
 
     private static SolidColorBrush MakeBrush(byte r, byte g, byte b)

@@ -96,6 +96,18 @@ public partial class VideoClip : TimelineClip
         }
     }
 
+    private bool _isGrayscale;
+
+    /// <summary>
+    /// Applies a black-and-white filter to the clip. Kept as a separate effect flag so the
+    /// compositor can add more colour filters next to it later.
+    /// </summary>
+    public bool IsGrayscale
+    {
+        get => _isGrayscale;
+        set => SetProperty(ref _isGrayscale, value);
+    }
+
     /// <summary>True when the clip is resized or moved away from the default fit-to-frame position.</summary>
     public bool IsTransformed => Math.Abs(ScaleX - 1.0) > 0.0001 ||
                                  Math.Abs(ScaleY - 1.0) > 0.0001 ||

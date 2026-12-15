@@ -102,6 +102,7 @@ public static class VideoExportService
             visual.ScaleY = sourceVisual.ScaleY;
             visual.OffsetX = sourceVisual.OffsetX;
             visual.OffsetY = sourceVisual.OffsetY;
+            visual.IsGrayscale = sourceVisual.IsGrayscale;
         }
 
         return copy;

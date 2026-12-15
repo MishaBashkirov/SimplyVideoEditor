@@ -49,6 +49,7 @@ public sealed class ProjectStorageService
             Height = project.Height,
             Fps = project.Fps,
             IsAutoRippleEnabled = isAutoRippleEnabled,
+            MediaPool = project.MediaPoolPaths.ToList(),
             Tracks = project.Tracks.Select(ToDto).ToList()
         };
 
@@ -119,6 +120,26 @@ public sealed class ProjectStorageService
 
         var missingFiles = new List<string>();
         var seenMissingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Restore the Media Pool path list. Older projects do not have this section.
+        if (document.MediaPool is { Count: > 0 })
+        {
+            var seenPoolPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in document.MediaPool)
+            {
+                if (string.IsNullOrWhiteSpace(path) || !seenPoolPaths.Add(path))
+                {
+                    continue;
+                }
+
+                project.MediaPoolPaths.Add(path);
+
+                if (!File.Exists(path) && seenMissingFiles.Add(path))
+                {
+                    missingFiles.Add(path);
+                }
+            }
+        }
 
         var trackDtos = document.Tracks ?? new List<TrackDto>();
         foreach (var trackDto in trackDtos.OrderBy(t => t.LayerIndex))
@@ -219,6 +240,11 @@ public sealed class ProjectStorageService
 
             dto.OffsetX = visual.OffsetX;
             dto.OffsetY = visual.OffsetY;
+
+            if (visual.IsGrayscale)
+            {
+                dto.IsGrayscale = true;
+            }
         }
 
         return dto;
@@ -271,6 +297,7 @@ public sealed class ProjectStorageService
             visual.ScaleY = dto.ScaleY ?? legacyScale;
             visual.OffsetX = dto.OffsetX ?? 0.0;
             visual.OffsetY = dto.OffsetY ?? 0.0;
+            visual.IsGrayscale = dto.IsGrayscale ?? false;
         }
 
         return clip;
@@ -298,6 +325,8 @@ public sealed class ProjectStorageService
         public double Fps { get; set; }
 
         public bool IsAutoRippleEnabled { get; set; } = true;
+
+        public List<string>? MediaPool { get; set; }
 
         public List<TrackDto>? Tracks { get; set; }
     }
@@ -362,6 +391,8 @@ public sealed class ProjectStorageService
         public double? OffsetX { get; set; }
 
         public double? OffsetY { get; set; }
+
+        public bool? IsGrayscale { get; set; }
     }
 }
 

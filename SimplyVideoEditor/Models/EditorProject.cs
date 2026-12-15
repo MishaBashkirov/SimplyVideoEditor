@@ -26,6 +26,12 @@ public partial class EditorProject : ObservableObject
     /// </summary>
     public ObservableCollection<Track> Tracks { get; } = new();
 
+    /// <summary>
+    /// Absolute paths of media files imported into the project's Media Pool. Persisted in
+    /// the .sve file so the same source can be reused on the timeline after reopening.
+    /// </summary>
+    public ObservableCollection<string> MediaPoolPaths { get; } = new();
+
     public EditorProject()
     {
         // Default layout: audio at the bottom, then video, images and text overlay on top.

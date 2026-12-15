@@ -1,10 +1,12 @@
 ﻿using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using SkiaSharp;
+using SimplyVideoEditor.Controls;
 using SimplyVideoEditor.Models;
 using SimplyVideoEditor.Services;
 using SimplyVideoEditor.ViewModels;
@@ -36,6 +38,13 @@ namespace SimplyVideoEditor
         private Point _resizeAnchor;
         private int _resizeSignX;
         private int _resizeSignY;
+
+        private Point _mediaPoolDragStartPoint;
+        private MediaPoolItem? _mediaPoolDragCandidate;
+        private bool _mediaPoolPointerPressed;
+
+        private Point _transitionDragStartPoint;
+        private bool _transitionPointerPressed;
 
         /// <summary>Interactive handle of the picture-in-picture bounding box.</summary>
         private enum PreviewHandle
@@ -122,6 +131,170 @@ namespace SimplyVideoEditor
             PropertiesNameBox.Focus();
             Keyboard.Focus(PropertiesNameBox);
             PropertiesNameBox.SelectAll();
+        }
+
+        /// <summary>
+        /// Remembers the card under the pointer in the Media Pool so a drag can start once
+        /// the mouse moves beyond the system drag threshold.
+        /// </summary>
+        private void OnMediaPoolPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            _mediaPoolDragCandidate = null;
+            _mediaPoolPointerPressed = false;
+
+            if (e.ChangedButton != MouseButton.Left ||
+                FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) is not null)
+            {
+                return;
+            }
+
+            if (FindMediaPoolItem(e.OriginalSource as DependencyObject) is { } item)
+            {
+                _mediaPoolDragCandidate = item;
+                _mediaPoolPointerPressed = true;
+                _mediaPoolDragStartPoint = e.GetPosition(MediaPoolList);
+            }
+        }
+
+        private void OnMediaPoolPreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_mediaPoolPointerPressed || _mediaPoolDragCandidate is not { } item)
+            {
+                return;
+            }
+
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                _mediaPoolPointerPressed = false;
+                _mediaPoolDragCandidate = null;
+                return;
+            }
+
+            var position = e.GetPosition(MediaPoolList);
+            if (Math.Abs(position.X - _mediaPoolDragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(position.Y - _mediaPoolDragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance)
+            {
+                return;
+            }
+
+            _mediaPoolPointerPressed = false;
+            _mediaPoolDragCandidate = null;
+
+            if (!File.Exists(item.FilePath))
+            {
+                ViewModel.StatusMessage = $"Файл не найден: {item.Name}";
+                return;
+            }
+
+            // Drop as a regular file list so the timeline and the rest of the window keep
+            // using their existing FileDrop pipeline.
+            var data = new DataObject(DataFormats.FileDrop, new[] { item.FilePath });
+            DragDrop.DoDragDrop(MediaPoolList, data, DragDropEffects.Copy);
+        }
+
+        private void OnMediaPoolPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            _mediaPoolPointerPressed = false;
+            _mediaPoolDragCandidate = null;
+        }
+
+        /// <summary>
+        /// Starts a drag of the Cross-Dissolve card toward the timeline once the pointer
+        /// moves beyond the system drag threshold. A plain click still executes the
+        /// button command and applies the transition to the selected clip.
+        /// </summary>
+        private void OnTransitionCardPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            _transitionPointerPressed = e.ChangedButton == MouseButton.Left;
+            _transitionDragStartPoint = e.GetPosition(CrossDissolveCard);
+        }
+
+        private void OnTransitionCardPreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_transitionPointerPressed)
+            {
+                return;
+            }
+
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                _transitionPointerPressed = false;
+                return;
+            }
+
+            var position = e.GetPosition(CrossDissolveCard);
+            if (Math.Abs(position.X - _transitionDragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(position.Y - _transitionDragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance)
+            {
+                return;
+            }
+
+            _transitionPointerPressed = false;
+
+            var data = new DataObject(TimelineControl.TransitionDragFormat, "cross-dissolve");
+            DragDrop.DoDragDrop(CrossDissolveCard, data, DragDropEffects.Copy);
+        }
+
+        private void OnTransitionCardPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            _transitionPointerPressed = false;
+        }
+
+        /// <summary>Double-clicking a Media Pool card inserts the source at the playhead.</summary>
+        private void OnMediaPoolMouseDoubleClick(object sender, MouseButtonEventArgs e)
+        {
+            if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) is not null)
+            {
+                return;
+            }
+
+            if (FindMediaPoolItem(e.OriginalSource as DependencyObject) is { } item)
+            {
+                ViewModel.AddMediaPoolItemToTimelineCommand.Execute(item);
+                e.Handled = true;
+            }
+        }
+
+        private static MediaPoolItem? FindMediaPoolItem(DependencyObject? source)
+        {
+            DependencyObject? current = source;
+            while (current is not null)
+            {
+                if (current is FrameworkElement element && element.DataContext is MediaPoolItem item)
+                {
+                    return item;
+                }
+
+                current = GetParentElement(current);
+            }
+
+            return null;
+        }
+
+        private static T? FindAncestor<T>(DependencyObject? element) where T : DependencyObject
+        {
+            DependencyObject? current = element;
+            while (current is not null)
+            {
+                if (current is T match)
+                {
+                    return match;
+                }
+
+                current = GetParentElement(current);
+            }
+
+            return null;
+        }
+
+        private static DependencyObject? GetParentElement(DependencyObject element)
+        {
+            return element switch
+            {
+                Visual visual => VisualTreeHelper.GetParent(visual),
+                FrameworkContentElement content => content.Parent,
+                _ => LogicalTreeHelper.GetParent(element)
+            };
         }
 
         private void OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -920,6 +1093,15 @@ namespace SimplyVideoEditor
 
             if (IsTextInputFocused())
             {
+                return;
+            }
+
+            // Delete removes the selected transition before falling back to the timeline's
+            // normal selected-clip deletion.
+            if (!ctrl && !alt && e.Key == Key.Delete && ViewModel.HasSelectedTransition)
+            {
+                ViewModel.DeleteSelectedTransition();
+                e.Handled = true;
                 return;
             }
 

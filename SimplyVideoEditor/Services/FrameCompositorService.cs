@@ -10,6 +10,15 @@ public sealed class FrameCompositorService : IDisposable
 {
     private static readonly SKSamplingOptions Sampling = new(SKFilterMode.Linear);
 
+    /// <summary>Luminance-preserving colour matrix used by the black-and-white effect.</summary>
+    private static readonly float[] GrayscaleColorMatrix =
+    {
+        0.2126f, 0.7152f, 0.0722f, 0f, 0f,
+        0.2126f, 0.7152f, 0.0722f, 0f, 0f,
+        0.2126f, 0.7152f, 0.0722f, 0f, 0f,
+        0f, 0f, 0f, 1f, 0f
+    };
+
     private readonly VideoDecoderService _decoder;
     private readonly bool _ownsDecoder;
     private bool _disposed;
@@ -178,10 +187,15 @@ public sealed class FrameCompositorService : IDisposable
             offsetY);
         byte alphaByte = (byte)Math.Clamp(alpha * 255.0, 0, 255);
 
+        using var colorFilter = clip is VideoClip { IsGrayscale: true }
+            ? SKColorFilter.CreateColorMatrix(GrayscaleColorMatrix)
+            : null;
+
         using var paint = new SKPaint
         {
             IsAntialias = true,
-            Color = new SKColor(255, 255, 255, alphaByte)
+            Color = new SKColor(255, 255, 255, alphaByte),
+            ColorFilter = colorFilter
         };
 
         canvas.DrawBitmap(frame, destination, Sampling, paint);

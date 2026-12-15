@@ -170,6 +170,125 @@
             </Setter>
         </Style>
 
+        <!-- Wide clickable card used by the Text, Transitions and Effects tabs. -->
+        <Style x:Key="CardButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#FFEDEDED" />
+            <Setter Property="Background" Value="#FF202020" />
+            <Setter Property="BorderBrush" Value="#FF2E2E2E" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="CardBorder"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="CardBorder" Property="Background" Value="#FF28303C" />
+                                <Setter TargetName="CardBorder" Property="BorderBrush" Value="#FF3F6FB5" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="CardBorder" Property="Background" Value="#FF1C222B" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkTabControl" TargetType="TabControl">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabControl">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <TabPanel Grid.Row="0" IsItemsHost="True" Background="#FF202020" />
+                            <ContentPresenter Grid.Row="1" ContentSource="SelectedContent" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkTabItem" TargetType="TabItem">
+            <Setter Property="Foreground" Value="#FFB0B0B0" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="TabBorder"
+                                Background="#FF202020"
+                                BorderBrush="Transparent"
+                                BorderThickness="0,0,0,2">
+                            <ContentPresenter ContentSource="Header"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Margin="9,8" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#FF262626" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#FF272727" />
+                                <Setter TargetName="TabBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="#FFFFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MediaPoolItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="ItemBorder"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="4"
+                                Padding="0">
+                            <ContentPresenter HorizontalAlignment="Stretch" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#FF232323" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#FF26364F" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="FadePresetButton" TargetType="Button" BasedOn="{StaticResource ToolButton}">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Width" Value="34" />
@@ -372,17 +491,17 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" MinHeight="300" />
-            <RowDefinition Height="8" />
+            <RowDefinition Height="6" />
             <RowDefinition Height="320" />
         </Grid.RowDefinitions>
 
-        <!-- Top toolbar: export controls and progress -->
+        <!-- Compact top toolbar: project commands, project name and export controls -->
         <Border Grid.Row="0"
                 Background="{StaticResource PanelBrush}"
                 BorderBrush="{StaticResource PanelBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="6"
-                Padding="12,7"
+                Padding="12,6"
                 Margin="0,0,0,8">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -395,45 +514,39 @@
                     <Button Content="Новый"
                             Command="{Binding NewProjectCommand}"
                             Style="{StaticResource ToolButton}"
-                            Padding="12,6"
+                            Padding="11,6"
                             Focusable="False"
-                            ToolTip="Создать пустой проект из 4 дорожек (Ctrl+N)" />
+                            ToolTip="Создать пустой проект (Ctrl+N)" />
                     <Button Content="Открыть"
                             Command="{Binding OpenProjectCommand}"
                             Style="{StaticResource ToolButton}"
-                            Padding="12,6"
+                            Padding="11,6"
                             Focusable="False"
                             ToolTip="Открыть проект SimplyVideoEditor (*.sve) (Ctrl+O)" />
                     <Button Content="Сохранить"
                             Command="{Binding SaveProjectCommand}"
                             Style="{StaticResource ToolButton}"
-                            Padding="12,6"
+                            Padding="11,6"
                             Focusable="False"
                             ToolTip="Сохранить проект (Ctrl+S)" />
                     <Button Content="Сохранить как..."
                             Command="{Binding SaveProjectAsCommand}"
                             Style="{StaticResource ToolButton}"
-                            Padding="12,6"
+                            Padding="11,6"
                             Focusable="False"
                             ToolTip="Сохранить проект под новым именем (Ctrl+Shift+S)" />
 
                     <Border Width="1" Height="20" Background="#FF3A3A3A"
-                            Margin="2,0,14,0" VerticalAlignment="Center" />
+                            Margin="2,0,12,0" VerticalAlignment="Center" />
 
-                    <Button Content="Экспорт видео"
-                            Click="OnExportClick"
-                            Style="{StaticResource AccentButton}"
-                            Padding="14,6"
-                            Margin="0,0,8,0"
-                            Focusable="False"
-                            ToolTip="Настроить качество и сохранить видео в MP4" />
-                    <Button Content="Отмена экспорта"
-                            Command="{Binding CancelExportCommand}"
-                            Style="{StaticResource DangerButton}"
-                            Padding="14,6"
-                            Margin="0"
-                            Focusable="False"
-                            Visibility="{Binding IsExporting, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding ProjectNameDisplay}"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource ValueBrush}"
+                               VerticalAlignment="Center"
+                               MaxWidth="220"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding ProjectFilePath}" />
                 </StackPanel>
 
                 <TextBlock Grid.Column="1"
@@ -446,33 +559,391 @@
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal"
                             HorizontalAlignment="Right"
-                            VerticalAlignment="Center"
-                            Visibility="{Binding IsExporting, Converter={StaticResource BoolToVisibility}}">
-                    <ProgressBar Width="220" Height="10"
-                                 Minimum="0" Maximum="100"
-                                 Value="{Binding ExportProgress, Mode=OneWay}"
-                                 Foreground="{StaticResource AccentBrush}"
-                                 Background="#FF2A2A2A"
-                                 BorderThickness="0"
-                                 VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding ExportStatusText}"
-                               FontSize="11"
-                               Foreground="{StaticResource ValueBrush}"
-                               Margin="10,0,0,0"
-                               VerticalAlignment="Center" />
+                            VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="0,0,10,0"
+                                Visibility="{Binding IsExporting, Converter={StaticResource BoolToVisibility}}">
+                        <ProgressBar Width="180" Height="9"
+                                     Minimum="0" Maximum="100"
+                                     Value="{Binding ExportProgress, Mode=OneWay}"
+                                     Foreground="{StaticResource AccentBrush}"
+                                     Background="#FF2A2A2A"
+                                     BorderThickness="0"
+                                     VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding ExportStatusText}"
+                                   FontSize="11"
+                                   Foreground="{StaticResource ValueBrush}"
+                                   Margin="8,0,0,0"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <Button Content="Отмена экспорта"
+                            Command="{Binding CancelExportCommand}"
+                            Style="{StaticResource DangerButton}"
+                            Padding="11,6"
+                            Margin="0,0,8,0"
+                            Focusable="False"
+                            Visibility="{Binding IsExporting, Converter={StaticResource BoolToVisibility}}" />
+
+                    <Button Content="Экспорт видео"
+                            Click="OnExportClick"
+                            Style="{StaticResource AccentButton}"
+                            Padding="16,7"
+                            Margin="0"
+                            Focusable="False"
+                            ToolTip="Настроить качество и сохранить видео в MP4" />
                 </StackPanel>
             </Grid>
         </Border>
 
-        <!-- Top area: preview and clip properties -->
+        <!-- Upper work area: left library tabs, centre preview, right inspector -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="520" />
-                <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="380" MinWidth="320" />
+                <ColumnDefinition Width="300" MinWidth="260" MaxWidth="420" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="*" MinWidth="360" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="310" MinWidth="280" MaxWidth="420" />
             </Grid.ColumnDefinitions>
 
+            <!-- Left column: Media Pool, Text, Transitions and Effects tabs -->
             <Border Grid.Column="0"
+                    Background="{StaticResource PanelBrush}"
+                    BorderBrush="{StaticResource PanelBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    ClipToBounds="True">
+                <TabControl Style="{StaticResource DarkTabControl}">
+                    <!-- Media Pool -->
+                    <TabItem Header="Медиа" Style="{StaticResource DarkTabItem}">
+                        <Grid Margin="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <Button Grid.Row="0"
+                                    Content="+ Импорт медиа"
+                                    Command="{Binding ImportMediaCommand}"
+                                    Style="{StaticResource AccentButton}"
+                                    HorizontalAlignment="Stretch"
+                                    Margin="0,0,0,8"
+                                    Padding="12,6"
+                                    ToolTip="Добавить видео, аудио и изображения в медиапул" />
+
+                            <Grid Grid.Row="1">
+                                <ListBox x:Name="MediaPoolList"
+                                         ItemsSource="{Binding MediaPoolItems}"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         BorderBrush="Transparent"
+                                         Padding="0"
+                                         HorizontalContentAlignment="Stretch"
+                                         ItemContainerStyle="{StaticResource MediaPoolItemStyle}"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                         PreviewMouseLeftButtonDown="OnMediaPoolPreviewMouseLeftButtonDown"
+                                         PreviewMouseMove="OnMediaPoolPreviewMouseMove"
+                                         PreviewMouseLeftButtonUp="OnMediaPoolPreviewMouseLeftButtonUp"
+                                         MouseDoubleClick="OnMediaPoolMouseDoubleClick">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Margin="2,3"
+                                                    Padding="5"
+                                                    Background="#FF202020"
+                                                    BorderBrush="#FF2E2E2E"
+                                                    BorderThickness="1"
+                                                    CornerRadius="5"
+                                                    ToolTip="{Binding FilePath}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="70" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <Border Grid.Column="0"
+                                                            Width="70" Height="42"
+                                                            Background="#FF141414"
+                                                            CornerRadius="3"
+                                                            ClipToBounds="True">
+                                                        <Grid>
+                                                            <Image Source="{Binding Thumbnail}"
+                                                                   Stretch="UniformToFill"
+                                                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                                                            <TextBlock Text="{Binding Glyph}"
+                                                                       FontSize="18"
+                                                                       Foreground="{StaticResource MutedBrush}"
+                                                                       HorizontalAlignment="Center"
+                                                                       VerticalAlignment="Center"
+                                                                       Visibility="{Binding ShowGlyph, Converter={StaticResource BoolToVisibility}}" />
+                                                        </Grid>
+                                                    </Border>
+
+                                                    <StackPanel Grid.Column="1"
+                                                                Margin="8,0,4,0"
+                                                                VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}"
+                                                                   FontSize="12"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource ValueBrush}"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding SubtitleDisplay}"
+                                                                   FontSize="10.5"
+                                                                   Foreground="{StaticResource MutedBrush}"
+                                                                   Margin="0,2,0,0"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+
+                                                    <Button Grid.Column="2"
+                                                            Content="+"
+                                                            Command="{Binding DataContext.AddMediaPoolItemToTimelineCommand, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{StaticResource ToolButton}"
+                                                            Width="24" Height="24"
+                                                            Padding="0" Margin="0"
+                                                            FontSize="14"
+                                                            VerticalAlignment="Center"
+                                                            Focusable="False"
+                                                            ToolTip="Добавить на таймлайн" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+
+                                <TextBlock Text="Медиапул пуст&#x0a;Нажмите «+ Импорт медиа», чтобы добавить файлы"
+                                           Foreground="#FF6A6A6A"
+                                           FontSize="12"
+                                           TextAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           VerticalAlignment="Center"
+                                           Margin="20"
+                                           IsHitTestVisible="False">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding MediaPoolItems.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </Grid>
+                    </TabItem>
+
+                    <!-- Text presets -->
+                    <TabItem Header="Текст" Style="{StaticResource DarkTabItem}">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="8">
+                                <Button Content="+ Добавить обычный текст"
+                                        Command="{Binding AddTextCommand}"
+                                        Style="{StaticResource AccentButton}"
+                                        HorizontalAlignment="Stretch"
+                                        Margin="0,0,0,10"
+                                        Padding="12,6"
+                                        ToolTip="Добавить текстовый клип на курсор" />
+
+                                <TextBlock Text="Пресеты стилей"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           FontSize="11"
+                                           Margin="0,0,0,6" />
+
+                                <Button Command="{Binding AddTextPresetCommand}"
+                                        CommandParameter="title-center"
+                                        Style="{StaticResource CardButton}"
+                                        ToolTip="Добавить заголовок по центру кадра">
+                                    <StackPanel>
+                                        <TextBlock Text="Заголовок по центру"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ValueBrush}" />
+                                        <TextBlock Text="Крупный белый текст 96 px в центре кадра"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Command="{Binding AddTextPresetCommand}"
+                                        CommandParameter="subtitle-bottom"
+                                        Style="{StaticResource CardButton}"
+                                        ToolTip="Добавить субтитры в нижней части кадра">
+                                    <StackPanel>
+                                        <TextBlock Text="Субтитры снизу"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ValueBrush}" />
+                                        <TextBlock Text="Белый текст 44 px в нижней трети кадра"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Command="{Binding AddTextPresetCommand}"
+                                        CommandParameter="banner"
+                                        Style="{StaticResource CardButton}"
+                                        ToolTip="Добавить крупный жёлтый баннер">
+                                    <StackPanel>
+                                        <TextBlock Text="Крупный баннер"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ValueBrush}" />
+                                        <TextBlock Text="Жёлтый текст 120 px по центру кадра"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Button>
+
+                                <TextBlock Text="Пресет добавляет настроенный текстовый клип на дорожку текста в позицию курсора."
+                                           Foreground="#FF6A6A6A"
+                                           FontSize="10.5"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <!-- Transitions -->
+                    <TabItem Header="Переходы" Style="{StaticResource DarkTabItem}">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="8">
+                                <TextBlock Text="Применить к выбранному клипу:"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           FontSize="11"
+                                           Margin="0,0,0,6" />
+
+                                <Button x:Name="CrossDissolveCard"
+                                        Command="{Binding ApplyTransitionCommand}"
+                                        CommandParameter="cross-dissolve"
+                                        Style="{StaticResource CardButton}"
+                                        PreviewMouseLeftButtonDown="OnTransitionCardPreviewMouseLeftButtonDown"
+                                        PreviewMouseMove="OnTransitionCardPreviewMouseMove"
+                                        PreviewMouseLeftButtonUp="OnTransitionCardPreviewMouseLeftButtonUp"
+                                        ToolTip="Перетащите карточку на стык двух клипов на таймлайне или нажмите, чтобы применить к выбранному клипу">
+                                    <StackPanel>
+                                        <TextBlock Text="Плавное перетекание (Cross-Dissolve)"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ValueBrush}"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock Text="Перетащите на стык клипов на таймлайне или нажмите для применения к выбранному клипу (1 с)"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Command="{Binding ApplyTransitionCommand}"
+                                        CommandParameter="fade-in"
+                                        Style="{StaticResource CardButton}"
+                                        ToolTip="Плавное появление из чёрного за 1 секунду">
+                                    <StackPanel>
+                                        <TextBlock Text="Плавное появление (Fade In 1 с)"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ValueBrush}"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock Text="Клип плавно появляется из чёрного за 1 секунду"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Command="{Binding ApplyTransitionCommand}"
+                                        CommandParameter="fade-out"
+                                        Style="{StaticResource CardButton}"
+                                        ToolTip="Плавное затухание в чёрный за 1 секунду">
+                                    <StackPanel>
+                                        <TextBlock Text="Плавное затухание (Fade Out 1 с)"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ValueBrush}"
+                                                   TextWrapping="Wrap" />
+                                        <TextBlock Text="Клип плавно исчезает в чёрный за 1 секунду"
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Button>
+
+                                <TextBlock Text="Переход применяется к выделенному клипу и связанному с ним аудио."
+                                           Foreground="#FF6A6A6A"
+                                           FontSize="10.5"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <!-- Effects: groundwork for chroma key and colour correction -->
+                    <TabItem Header="Эффекты" Style="{StaticResource DarkTabItem}">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="8">
+                                <Border Background="#FF202020"
+                                        BorderBrush="#FF2E2E2E"
+                                        BorderThickness="1"
+                                        CornerRadius="5"
+                                        Padding="10,8"
+                                        Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="Фильтры"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   FontSize="11"
+                                                   Margin="0,0,0,4" />
+                                        <CheckBox Content="Черно-белый фильтр"
+                                                  IsChecked="{Binding SelectedGrayscale, Mode=TwoWay}"
+                                                  IsEnabled="{Binding HasClipTransform}"
+                                                  Foreground="{StaticResource ValueBrush}"
+                                                  FontSize="12"
+                                                  ToolTip="Применить чёрно-белый эффект к выбранному видео или изображению" />
+                                        <TextBlock Text="Применяется к выбранному клипу"
+                                                   Foreground="#FF6A6A6A"
+                                                   FontSize="10.5"
+                                                   Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#FF1F1F1F"
+                                        BorderBrush="#FF2E2E2E"
+                                        BorderThickness="1"
+                                        CornerRadius="5"
+                                        Padding="10">
+                                    <StackPanel>
+                                        <TextBlock Text="Хромакей и фильтры"
+                                                   FontSize="12"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ValueBrush}" />
+                                        <TextBlock Text="В разработке — архитектурный задел для следующего шага: цветокоррекция, хромакей и LUT-пресеты."
+                                                   FontSize="10.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+                </TabControl>
+            </Border>
+
+            <GridSplitter Grid.Column="1"
+                          Width="6"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          Background="#FF222222"
+                          ResizeBehavior="PreviousAndNext"
+                          ResizeDirection="Columns" />
+
+            <!-- Centre column: preview and player controls -->
+            <Border Grid.Column="2"
                     Background="{StaticResource PanelBrush}"
                     BorderBrush="{StaticResource PanelBorderBrush}"
                     BorderThickness="1"
@@ -531,11 +1002,17 @@
                 </Grid>
             </Border>
 
-            <GridSplitter Grid.Column="1" Width="8" HorizontalAlignment="Stretch"
-                          Background="Transparent" ResizeBehavior="PreviousAndNext" />
+            <GridSplitter Grid.Column="3"
+                          Width="6"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          Background="#FF222222"
+                          ResizeBehavior="PreviousAndNext"
+                          ResizeDirection="Columns" />
 
+            <!-- Right column: properties inspector of the selected clip -->
             <Border x:Name="PropertiesPanel"
-                    Grid.Column="2"
+                    Grid.Column="4"
                     Focusable="True"
                     Background="{StaticResource PanelBrush}"
                     BorderBrush="{StaticResource PanelBorderBrush}"
@@ -549,7 +1026,7 @@
                     </Grid.RowDefinitions>
 
                     <DockPanel>
-                        <TextBlock Text="Свойства клипа" FontSize="13" FontWeight="SemiBold"
+                        <TextBlock Text="Инспектор свойств" FontSize="13" FontWeight="SemiBold"
                                    VerticalAlignment="Center" />
                         <Border Background="#FF232323" CornerRadius="3" Padding="8,2"
                                 HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -557,25 +1034,25 @@
                                 <Style TargetType="Border">
                                     <Setter Property="Visibility" Value="Visible" />
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding SelectedClip}" Value="{x:Null}">
+                                        <DataTrigger Binding="{Binding HasInspectorSelection}" Value="False">
                                             <Setter Property="Visibility" Value="Collapsed" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </Border.Style>
-                            <TextBlock Text="{Binding SelectedClipType}" Foreground="#FF7FB2FF" FontSize="11" />
+                            <TextBlock Text="{Binding InspectorSelectionType}" Foreground="#FF7FB2FF" FontSize="11" />
                         </Border>
                     </DockPanel>
 
                     <Grid Grid.Row="1" Margin="0,8,0,0">
-                        <TextBlock Text="Выберите клип"
+                        <TextBlock Text="Выберите клип или переход"
                                    Foreground="#FF6A6A6A" FontSize="13"
                                    HorizontalAlignment="Center" VerticalAlignment="Center">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding SelectedClip}" Value="{x:Null}">
+                                        <DataTrigger Binding="{Binding HasInspectorSelection}" Value="False">
                                             <Setter Property="Visibility" Value="Visible" />
                                         </DataTrigger>
                                     </Style.Triggers>
@@ -992,12 +1469,82 @@
                                 </StackPanel>
                             </StackPanel>
                         </ScrollViewer>
+
+                        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      Visibility="{Binding HasSelectedTransition, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <Border Background="#FF242424" Height="1" Margin="0,0,0,8" />
+
+                                <TextBlock Text="Настройки перехода (Cross-Dissolve)"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource ValueBrush}"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding SelectedTransitionPairDisplay}"
+                                           FontSize="11"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           TextTrimming="CharacterEllipsis"
+                                           Margin="0,4,0,8" />
+
+                                <TextBlock Text="Длительность перетекания"
+                                           Style="{StaticResource FieldLabel}" />
+                                <Grid Margin="0,1,0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="58" />
+                                    </Grid.ColumnDefinitions>
+                                    <Slider Grid.Column="0"
+                                            Style="{StaticResource DarkSlider}"
+                                            Height="26"
+                                            Minimum="0.5"
+                                            Maximum="{Binding TransitionMaxDurationSeconds, Mode=OneWay}"
+                                            TickFrequency="0.5"
+                                            IsSnapToTickEnabled="True"
+                                            TickPlacement="BottomRight"
+                                            Value="{Binding SelectedTransitionDurationSeconds, Mode=TwoWay}"
+                                            ToolTip="Длительность перехода (шаг 0.5 с)" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding SelectedTransitionDurationDisplay}"
+                                               Style="{StaticResource ValueText}"
+                                               VerticalAlignment="Center"
+                                               HorizontalAlignment="Right" />
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                    <Button Content="0.5" Command="{Binding SetTransitionDurationPresetCommand}" CommandParameter="0.5"
+                                            Style="{StaticResource FadePresetButton}" ToolTip="Длительность перехода 0.5 с" />
+                                    <Button Content="1.0" Command="{Binding SetTransitionDurationPresetCommand}" CommandParameter="1.0"
+                                            Style="{StaticResource FadePresetButton}" ToolTip="Длительность перехода 1.0 с" />
+                                    <Button Content="1.5" Command="{Binding SetTransitionDurationPresetCommand}" CommandParameter="1.5"
+                                            Style="{StaticResource FadePresetButton}" ToolTip="Длительность перехода 1.5 с" />
+                                    <Button Content="2.0" Command="{Binding SetTransitionDurationPresetCommand}" CommandParameter="2.0"
+                                            Style="{StaticResource FadePresetButton}" ToolTip="Длительность перехода 2.0 с" />
+                                    <Button Content="3.0" Command="{Binding SetTransitionDurationPresetCommand}" CommandParameter="3.0"
+                                            Style="{StaticResource FadePresetButton}" ToolTip="Длительность перехода 3.0 с" />
+                                </StackPanel>
+
+                                <TextBlock Text="При изменении длительности правый клип и последующие клипы при включённом магните сдвигаются автоматически, а затухания видео и связанного аудио синхронизируются."
+                                           Foreground="#FF6A6A6A"
+                                           FontSize="10.5"
+                                           TextWrapping="Wrap"
+                                           Margin="0,8,0,4" />
+
+                                <Button Content="Удалить переход"
+                                        Command="{Binding DeleteSelectedTransitionCommand}"
+                                        Style="{StaticResource DangerButton}"
+                                        HorizontalAlignment="Stretch"
+                                        Margin="0,8,0,4"
+                                        Padding="10,7"
+                                        ToolTip="Убрать нахлёст и вернуть клипы стык в стык (Delete)" />
+                            </StackPanel>
+                        </ScrollViewer>
                     </Grid>
                 </Grid>
             </Border>
         </Grid>
 
-        <!-- Bottom area: multi-track timeline -->
+        <!-- Bottom area: timeline toolbar and multi-track timeline -->
         <Border Grid.Row="3"
                 Background="{StaticResource PanelBrush}"
                 BorderBrush="{StaticResource PanelBorderBrush}"
@@ -1029,17 +1576,8 @@
                                       IsChecked="{Binding IsAutoRippleEnabled, Mode=TwoWay}"
                                       Style="{StaticResource ToggleToolButton}"
                                       Padding="12,5"
+                                      Margin="0"
                                       ToolTip="Убирать пустые промежутки между клипами" />
-                        <Button Content="+ Добавить медиа"
-                                Command="{Binding AddMediaCommand}"
-                                Style="{StaticResource ToolButton}"
-                                Padding="12,5" Margin="0,0,8,0"
-                                ToolTip="Добавить видео, аудио или изображения" />
-                        <Button Content="+ Добавить текст"
-                                Command="{Binding AddTextCommand}"
-                                Style="{StaticResource ToolButton}"
-                                Padding="12,5" Margin="0"
-                                ToolTip="Добавить текстовый слой на курсор" />
                     </StackPanel>
 
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,0"

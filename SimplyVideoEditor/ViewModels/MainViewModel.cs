@@ -38,6 +38,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ".mp3", ".wav", ".aac", ".flac", ".m4a", ".ogg", ".wma"
     };
 
+    private const string MediaFileFilter =
+        "Медиафайлы|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.wmv;*.m4v;*.mp3;*.wav;*.aac;*.flac;*.m4a;*.ogg;*.wma;*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.tif;*.tiff|" +
+        "Видео|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.wmv;*.m4v|" +
+        "Аудио|*.mp3;*.wav;*.aac;*.flac;*.m4a;*.ogg;*.wma|" +
+        "Изображения|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.tif;*.tiff|" +
+        "Все файлы|*.*";
+
     private readonly VideoDecoderService _decoder;
     private readonly FrameCompositorService _compositor;
     private readonly AudioPlaybackService _audio;
@@ -69,11 +76,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private TimelineClip? _selectedClip;
 
+    private TimelineClip? _transitionLeft;
+    private TimelineClip? _transitionRight;
+    private Track? _transitionTrack;
+
     /// <summary>
     /// All clips currently selected on the timeline. Shift+Click adds a clip to the
     /// selection; <see cref="SelectedClip"/> always points at the primary (last) clip.
     /// </summary>
     public ObservableCollection<TimelineClip> SelectedClips { get; } = new();
+
+    /// <summary>Cards shown in the Media Pool tab; backed by the project's media path list.</summary>
+    public ObservableCollection<MediaPoolItem> MediaPoolItems { get; } = new();
 
     private bool _syncingSelection;
 
@@ -155,12 +169,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ? "SimplyVideoEditor — Новый проект"
         : $"SimplyVideoEditor — {Path.GetFileName(ProjectFilePath)}";
 
+    /// <summary>Short project name shown in the top toolbar next to the project buttons.</summary>
+    public string ProjectNameDisplay => string.IsNullOrWhiteSpace(ProjectFilePath)
+        ? "Новый проект"
+        : Path.GetFileNameWithoutExtension(ProjectFilePath);
+
     /// <summary>Project format caption such as "1920 × 1080 • 30 FPS".</summary>
     public string ProjectFormatDisplay => $"{Project.Width} × {Project.Height} • {Project.Fps:0.##} FPS";
 
     partial void OnProjectFilePathChanged(string? value)
     {
         OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(ProjectNameDisplay));
     }
 
     private void OnStatusTimerTick(object? sender, EventArgs e)
@@ -216,6 +236,150 @@ public partial class MainViewModel : ObservableObject, IDisposable
                            !VideoDecoderService.IsImageFile(video.FilePath),
         _ => false
     };
+
+    /// <summary>True when a Cross-Dissolve transition between two clips is selected.</summary>
+    public bool HasSelectedTransition =>
+        _transitionLeft is not null &&
+        _transitionRight is not null &&
+        _transitionTrack is not null &&
+        _transitionTrack.Clips.Contains(_transitionLeft) &&
+        _transitionTrack.Clips.Contains(_transitionRight);
+
+    /// <summary>True when the inspector has either a clip or a transition to display.</summary>
+    public bool HasInspectorSelection => SelectedClip is not null || HasSelectedTransition;
+
+    /// <summary>Caption of the inspector type badge: clip kind or "Переход".</summary>
+    public string InspectorSelectionType => HasSelectedTransition ? "Переход" : SelectedClipType;
+
+    /// <summary>Names of the two clips joined by the selected transition.</summary>
+    public string SelectedTransitionPairDisplay
+    {
+        get
+        {
+            if (!HasSelectedTransition || _transitionLeft is null || _transitionRight is null)
+            {
+                return "-";
+            }
+
+            static string ClipName(TimelineClip clip) =>
+                string.IsNullOrWhiteSpace(clip.Name) ? "Клип" : clip.Name;
+
+            return $"{ClipName(_transitionLeft)} → {ClipName(_transitionRight)}";
+        }
+    }
+
+    /// <summary>Selected transition overlap in seconds, formatted for the inspector.</summary>
+    public string SelectedTransitionDurationDisplay =>
+        $"{SelectedTransitionDurationSeconds.ToString("0.0", CultureInfo.InvariantCulture)} с";
+
+    /// <summary>
+    /// Current overlap of the selected Cross-Dissolve transition. Changing it shifts the
+    /// right-hand clip (and following clips when the magnet is on) to resize the overlap
+    /// and synchronizes FadeOut/FadeIn durations on the visual and linked audio clips.
+    /// </summary>
+    public double SelectedTransitionDurationSeconds
+    {
+        get
+        {
+            if (!HasSelectedTransition || _transitionLeft is null || _transitionRight is null)
+            {
+                return 0.0;
+            }
+
+            var overlap = _transitionLeft.EndTime - _transitionRight.StartTime;
+            return Math.Max(0.0, overlap.TotalSeconds);
+        }
+        set
+        {
+            if (!HasSelectedTransition ||
+                _transitionLeft is null ||
+                _transitionRight is null ||
+                _transitionTrack is null)
+            {
+                return;
+            }
+
+            if (UpdateTransitionDuration(_transitionTrack, _transitionLeft, _transitionRight, value))
+            {
+                NotifyTransitionStateChanged();
+            }
+        }
+    }
+
+    /// <summary>Maximum allowed duration for the selected transition (half of the shorter clip).</summary>
+    public double TransitionMaxDurationSeconds
+    {
+        get
+        {
+            if (!HasSelectedTransition || _transitionLeft is null || _transitionRight is null)
+            {
+                return 1.0;
+            }
+
+            return Math.Max(0.5, GetMaxTransitionDuration(_transitionLeft, _transitionRight));
+        }
+    }
+
+    /// <summary>True when the specified pair of clips is the currently selected transition.</summary>
+    public bool IsSelectedTransition(TimelineClip left, TimelineClip right)
+    {
+        return HasSelectedTransition &&
+               ReferenceEquals(_transitionLeft, left) &&
+               ReferenceEquals(_transitionRight, right);
+    }
+
+    /// <summary>
+    /// Selects an existing Cross-Dissolve transition (for example by clicking its badge on
+    /// the timeline) so the inspector can edit its duration or delete it.
+    /// </summary>
+    public void SelectTransition(TimelineClip left, TimelineClip right)
+    {
+        if (!TryResolveTransitionPair(left, right, out var track, out _) || track is null)
+        {
+            return;
+        }
+
+        if (left.EndTime <= right.StartTime)
+        {
+            return;
+        }
+
+        if (SelectedClip is not null)
+        {
+            SelectedClip = null;
+        }
+
+        _transitionLeft = left;
+        _transitionRight = right;
+        _transitionTrack = track;
+        NotifyTransitionStateChanged();
+        InvalidatePreview();
+    }
+
+    /// <summary>Clears the selected transition; the inspector returns to the clip selection.</summary>
+    public void ClearTransitionSelection()
+    {
+        if (_transitionLeft is null && _transitionRight is null && _transitionTrack is null)
+        {
+            return;
+        }
+
+        _transitionLeft = null;
+        _transitionRight = null;
+        _transitionTrack = null;
+        NotifyTransitionStateChanged();
+    }
+
+    private void NotifyTransitionStateChanged()
+    {
+        OnPropertyChanged(nameof(HasSelectedTransition));
+        OnPropertyChanged(nameof(HasInspectorSelection));
+        OnPropertyChanged(nameof(InspectorSelectionType));
+        OnPropertyChanged(nameof(SelectedTransitionPairDisplay));
+        OnPropertyChanged(nameof(SelectedTransitionDurationSeconds));
+        OnPropertyChanged(nameof(SelectedTransitionDurationDisplay));
+        OnPropertyChanged(nameof(TransitionMaxDurationSeconds));
+    }
 
     /// <summary>Caption of the link/unlink button in the properties panel.</summary>
     public string LinkButtonText => IsSelectionLinked
@@ -324,6 +488,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>True when the selected clip is a video or image and can be transformed.</summary>
     public bool HasClipTransform => SelectedClip is VideoClip;
+
+    /// <summary>Black-and-white filter toggle for the selected visual clip (Effects tab).</summary>
+    public bool SelectedGrayscale
+    {
+        get => (SelectedClip as VideoClip)?.IsGrayscale ?? false;
+        set
+        {
+            if (SelectedClip is not VideoClip clip || clip.IsGrayscale == value)
+            {
+                return;
+            }
+
+            clip.IsGrayscale = value;
+            OnPropertyChanged();
+        }
+    }
 
     /// <summary>
     /// When enabled, the single scale slider changes both axes together. Disabling it
@@ -485,6 +665,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedClipChanged(TimelineClip? value)
     {
+        if (value is not null)
+        {
+            ClearTransitionSelection();
+        }
+
         if (!_syncingSelection)
         {
             SelectedClips.Clear();
@@ -498,6 +683,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SelectedTextClip));
         OnPropertyChanged(nameof(SelectedClipHasAudio));
         OnPropertyChanged(nameof(HasClipTransform));
+        OnPropertyChanged(nameof(HasInspectorSelection));
+        OnPropertyChanged(nameof(InspectorSelectionType));
         RaiseSelectedClipDisplayProperties();
         NotifySelectionState();
         InvalidatePreview();
@@ -509,6 +696,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     public void SelectClip(TimelineClip? clip, bool additive = false)
     {
+        ClearTransitionSelection();
+
         if (!additive)
         {
             SelectedClip = clip;
@@ -626,6 +815,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
             startTime = TimeSpan.Zero;
         }
 
+        // Files inserted directly onto the timeline (for example dropped from Explorer)
+        // also become available in the Media Pool for reuse.
+        AddToMediaPool(filePath);
+
         var name = Path.GetFileNameWithoutExtension(filePath);
         var extension = Path.GetExtension(filePath);
         var targetTrack = track;
@@ -730,6 +923,185 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return GetVideoTrack() ?? Project.Tracks.FirstOrDefault();
     }
 
+    /// <summary>True when a media file can be inserted onto the specified track kind.</summary>
+    public bool CanDropFileOnTrack(string filePath, Track track)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || track is null)
+        {
+            return false;
+        }
+
+        if (AudioExtensions.Contains(Path.GetExtension(filePath)))
+        {
+            return track.Kind == TrackKind.Audio;
+        }
+
+        return track.Kind is TrackKind.Video or TrackKind.Image;
+    }
+
+    /// <summary>
+    /// Uses the hovered track when it accepts the file, otherwise falls back to the default
+    /// lane for that media kind (audio, images, video).
+    /// </summary>
+    public Track? ResolveDropTrack(string filePath, Track? hoveredTrack)
+    {
+        if (hoveredTrack is not null && CanDropFileOnTrack(filePath, hoveredTrack))
+        {
+            return hoveredTrack;
+        }
+
+        return GetDefaultTrackForFile(filePath);
+    }
+
+    /// <summary>Opens a dialog and adds the chosen media files to the Media Pool tab.</summary>
+    [RelayCommand]
+    private void ImportMedia()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Импорт медиа в медиапул",
+            Multiselect = true,
+            CheckFileExists = true,
+            Filter = MediaFileFilter
+        };
+
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        int added = 0;
+        foreach (var file in dialog.FileNames)
+        {
+            if (AddToMediaPool(file))
+            {
+                added++;
+            }
+        }
+
+        if (added > 0)
+        {
+            ShowStatus($"Импортировано в медиапул: {added}");
+        }
+    }
+
+    /// <summary>Inserts a Media Pool card onto a suitable timeline track at the playhead.</summary>
+    [RelayCommand]
+    private void AddMediaPoolItemToTimeline(MediaPoolItem? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        if (!File.Exists(item.FilePath))
+        {
+            ShowStatus($"Файл не найден: {item.Name}");
+            return;
+        }
+
+        var track = GetDefaultTrackForFile(item.FilePath);
+        if (track is null)
+        {
+            return;
+        }
+
+        AddClip(item.FilePath, track, CurrentTime);
+    }
+
+    /// <summary>
+    /// Registers a file in the project Media Pool and adds its card to the left panel.
+    /// Returns false when the file is already present.
+    /// </summary>
+    public bool AddToMediaPool(string filePath)
+    {
+        return AddMediaPoolEntry(filePath, persist: true);
+    }
+
+    private bool AddMediaPoolEntry(string filePath, bool persist)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return false;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(filePath);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (MediaPoolItems.Any(item =>
+                string.Equals(item.FilePath, fullPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        if (persist)
+        {
+            Project.MediaPoolPaths.Add(fullPath);
+        }
+
+        MediaPoolKind kind;
+        TimeSpan? duration;
+        if (VideoDecoderService.IsImageFile(fullPath))
+        {
+            kind = MediaPoolKind.Image;
+            duration = null;
+        }
+        else if (AudioExtensions.Contains(Path.GetExtension(fullPath)))
+        {
+            kind = MediaPoolKind.Audio;
+            duration = _decoder.GetMediaDuration(fullPath);
+        }
+        else
+        {
+            kind = MediaPoolKind.Video;
+            duration = _decoder.GetMediaDuration(fullPath);
+        }
+
+        var item = new MediaPoolItem(fullPath, kind, duration);
+        MediaPoolItems.Add(item);
+
+        if (kind != MediaPoolKind.Audio)
+        {
+            _ = LoadMediaThumbnailAsync(item);
+        }
+
+        return true;
+    }
+
+    private async Task LoadMediaThumbnailAsync(MediaPoolItem item)
+    {
+        try
+        {
+            var thumbnail = await _thumbnails.GetMediaThumbnailAsync(item.FilePath).ConfigureAwait(true);
+            if (thumbnail is null || _disposed || !MediaPoolItems.Contains(item))
+            {
+                return;
+            }
+
+            item.Thumbnail = thumbnail;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Media pool thumbnail failed: {ex.Message}");
+        }
+    }
+
+    private void RebuildMediaPoolItems()
+    {
+        MediaPoolItems.Clear();
+        foreach (var path in Project.MediaPoolPaths)
+        {
+            AddMediaPoolEntry(path, persist: false);
+        }
+    }
+
     /// <summary>Lowest audio track, used for the audio half of a video file.</summary>
     private Track? GetAudioTrack()
     {
@@ -760,19 +1132,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Creates a text clip on the text track (or the topmost track) at the playhead.</summary>
     public TextClip? AddTextClip()
     {
+        return AddTextClip("Новый текст", 72, "#FFFFFFFF", 0.5, 0.5);
+    }
+
+    private TextClip? AddTextClip(string text, double fontSize, string colorHex, double positionX, double positionY)
+    {
         var track = GetTextTrack() ?? Project.Tracks.OrderByDescending(t => t.LayerIndex).FirstOrDefault();
         if (track is null)
         {
             return null;
         }
 
-        var clip = new TextClip("Новый текст", CurrentTime, DefaultTextDuration)
+        var clip = new TextClip(text, CurrentTime, DefaultTextDuration)
         {
-            Name = "Новый текст",
-            FontSize = 72,
-            TextColorHex = "#FFFFFFFF",
-            PositionX = 0.5,
-            PositionY = 0.5
+            FontSize = fontSize,
+            TextColorHex = colorHex,
+            PositionX = positionX,
+            PositionY = positionY
         };
 
         track.Clips.Add(clip);
@@ -789,6 +1165,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SelectedClip = clip;
         InvalidateProject();
         return clip;
+    }
+
+    /// <summary>Adds a preconfigured text clip from the Text tab presets at the playhead.</summary>
+    [RelayCommand]
+    private void AddTextPreset(string? preset)
+    {
+        switch ((preset ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            case "title-center":
+                AddTextClip("Заголовок", 96, "#FFFFFFFF", 0.5, 0.5);
+                break;
+            case "subtitle-bottom":
+                AddTextClip("Субтитры", 44, "#FFFFFFFF", 0.5, 0.9);
+                break;
+            case "banner":
+                AddTextClip("БАННЕР", 120, "#FFFFD54F", 0.5, 0.5);
+                break;
+        }
     }
 
     /// <summary>
@@ -1253,12 +1647,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Title = "Добавить медиа",
             Multiselect = true,
             CheckFileExists = true,
-            Filter =
-                "Медиафайлы|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.wmv;*.m4v;*.mp3;*.wav;*.aac;*.flac;*.m4a;*.ogg;*.wma;*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.tif;*.tiff|" +
-                "Видео|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.wmv;*.m4v|" +
-                "Аудио|*.mp3;*.wav;*.aac;*.flac;*.m4a;*.ogg;*.wma|" +
-                "Изображения|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.tif;*.tiff|" +
-                "Все файлы|*.*"
+            Filter = MediaFileFilter
         };
 
         if (dialog.ShowDialog() != true)
@@ -1448,6 +1837,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _isApplyingProject = true;
         try
         {
+            ClearTransitionSelection();
             SelectedClip = null;
 
             Project.Tracks.Clear();
@@ -1459,6 +1849,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Project.Width = source.Width;
             Project.Height = source.Height;
             Project.Fps = source.Fps;
+
+            Project.MediaPoolPaths.Clear();
+            foreach (var mediaPath in source.MediaPoolPaths)
+            {
+                Project.MediaPoolPaths.Add(mediaPath);
+            }
+
             IsAutoRippleEnabled = isAutoRippleEnabled;
             ProjectFilePath = filePath;
             CurrentTime = TimeSpan.Zero;
@@ -1473,6 +1870,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         OnPropertyChanged(nameof(ProjectFormatDisplay));
+        RebuildMediaPoolItems();
         InvalidateProject();
         StartThumbnailGeneration();
     }
@@ -1495,7 +1893,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private bool ProjectHasClips()
     {
-        return Project.Tracks.Any(track => track.Clips.Count > 0);
+        return Project.Tracks.Any(track => track.Clips.Count > 0) || Project.MediaPoolPaths.Count > 0;
     }
 
     /// <summary>Removes the selected clip and its linked partner from the timeline.</summary>
@@ -1604,6 +2002,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
+        ApplyFadeToClipAndLinked(clip, seconds, fadeOut);
+        OnPropertyChanged(fadeOut ? nameof(SelectedFadeOutSeconds) : nameof(SelectedFadeInSeconds));
+
+        // A manual value must survive automatic crossfade recalculation.
+        InvalidateProject();
+    }
+
+    private void ApplyFadeToClipAndLinked(TimelineClip clip, double seconds, bool fadeOut)
+    {
         seconds = Math.Clamp(seconds, 0.0, 10.0);
         ApplyFadeToClip(clip, seconds, fadeOut);
 
@@ -1620,11 +2027,336 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 }
             }
         }
+    }
 
-        OnPropertyChanged(fadeOut ? nameof(SelectedFadeOutSeconds) : nameof(SelectedFadeInSeconds));
+    /// <summary>
+    /// One-click transitions from the Transitions tab: Fade In/Out (1 s) or a
+    /// cross-dissolve with the following clip on the same track.
+    /// </summary>
+    [RelayCommand]
+    private void ApplyTransition(string? transition)
+    {
+        if (SelectedClip is not { } clip)
+        {
+            ShowStatus("Сначала выберите клип на таймлайне");
+            return;
+        }
 
-        // A manual value must survive automatic crossfade recalculation.
+        switch ((transition ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            case "fade-in":
+                ApplyFadeToClipAndLinked(clip, 1.0, fadeOut: false);
+                ShowStatus("Применено плавное появление (1 с)");
+                break;
+            case "fade-out":
+                ApplyFadeToClipAndLinked(clip, 1.0, fadeOut: true);
+                ShowStatus("Применено плавное затухание (1 с)");
+                break;
+            case "cross-dissolve":
+                if (!ApplyCrossDissolve(clip))
+                {
+                    return;
+                }
+
+                ShowStatus("Применено плавное перетекание (Cross-Dissolve)");
+                break;
+            default:
+                return;
+        }
+
+        OnPropertyChanged(nameof(SelectedFadeInSeconds));
+        OnPropertyChanged(nameof(SelectedFadeOutSeconds));
         InvalidateProject();
+    }
+
+    private bool ApplyCrossDissolve(TimelineClip clip)
+    {
+        var track = FindTrack(clip);
+        if (track is null)
+        {
+            return false;
+        }
+
+        var ordered = track.Clips
+            .OrderBy(c => c.StartTime)
+            .ThenBy(c => c.Id)
+            .ToList();
+        int index = ordered.IndexOf(clip);
+        var next = index >= 0 && index + 1 < ordered.Count ? ordered[index + 1] : null;
+
+        if (next is null)
+        {
+            // Last clip on the track: dissolve in and out of the selected clip.
+            double half = Math.Min(0.5, Math.Max(0.0, clip.Duration.TotalSeconds / 2.0));
+            ApplyFadeToClipAndLinked(clip, half, fadeOut: false);
+            ApplyFadeToClipAndLinked(clip, half, fadeOut: true);
+            return true;
+        }
+
+        if (clip is not VideoClip || next is not VideoClip)
+        {
+            ShowStatus("Переход Cross-Dissolve применяется к видео и изображениям");
+            return false;
+        }
+
+        return ApplyCrossDissolveTransition(clip, next, 1.0);
+    }
+
+    /// <summary>
+    /// Applies (or resizes) a Cross-Dissolve transition between two adjacent visual clips:
+    /// shifts the right clip (and following clips when the magnet is enabled, including
+    /// linked audio clips) to create the overlap and sets matching manual fades on both
+    /// sides and their linked partners.
+    /// </summary>
+    public bool ApplyCrossDissolveTransition(
+        TimelineClip left,
+        TimelineClip right,
+        double durationSeconds = 1.0)
+    {
+        if (!TryResolveTransitionPair(left, right, out var track, out _) || track is null)
+        {
+            return false;
+        }
+
+        if (!UpdateTransitionDuration(track, left, right, durationSeconds))
+        {
+            return false;
+        }
+
+        if (SelectedClip is not null)
+        {
+            SelectedClip = null;
+        }
+
+        _transitionLeft = left;
+        _transitionRight = right;
+        _transitionTrack = track;
+        NotifyTransitionStateChanged();
+
+        double applied = SelectedTransitionDurationSeconds;
+        ShowStatus($"Применён переход Cross-Dissolve ({applied.ToString("0.0", CultureInfo.InvariantCulture)} с)");
+        return true;
+    }
+
+    /// <summary>Quick duration buttons (0.5, 1.0, 1.5, 2.0, 3.0 s) for the selected transition.</summary>
+    [RelayCommand]
+    private void SetTransitionDurationPreset(string? secondsText)
+    {
+        string normalized = (secondsText ?? string.Empty).Trim().Replace(',', '.');
+        if (!double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
+        {
+            return;
+        }
+
+        SelectedTransitionDurationSeconds = seconds;
+    }
+
+    /// <summary>
+    /// Deletes the selected transition: pushes the right clip (and following clips when
+    /// the magnet is enabled, plus linked audio) back so the clips meet edge to edge and
+    /// clears the fade-out/fade-in pair on the joint.
+    /// </summary>
+    [RelayCommand]
+    public void DeleteSelectedTransition()
+    {
+        if (!HasSelectedTransition ||
+            _transitionLeft is null ||
+            _transitionRight is null ||
+            _transitionTrack is null)
+        {
+            return;
+        }
+
+        var left = _transitionLeft;
+        var right = _transitionRight;
+        var track = _transitionTrack;
+
+        double overlap = Math.Max(0.0, (left.EndTime - right.StartTime).TotalSeconds);
+        if (overlap > 0.0001)
+        {
+            ShiftClipsFrom(track, right, TimeSpan.FromSeconds(overlap));
+        }
+
+        ClearTransitionFades(left, right);
+        ApplyCrossfadesAndSync(track);
+
+        _transitionLeft = null;
+        _transitionRight = null;
+        _transitionTrack = null;
+        NotifyTransitionStateChanged();
+        InvalidateProject();
+        ShowStatus("Переход удалён");
+    }
+
+    private bool TryResolveTransitionPair(
+        TimelineClip left,
+        TimelineClip right,
+        out Track? track,
+        out int leftIndex)
+    {
+        track = null;
+        leftIndex = -1;
+
+        if (left is not VideoClip || right is not VideoClip)
+        {
+            return false;
+        }
+
+        var found = FindTrack(left);
+        if (found is null || !ReferenceEquals(FindTrack(right), found))
+        {
+            return false;
+        }
+
+        var ordered = found.Clips
+            .OrderBy(c => c.StartTime)
+            .ThenBy(c => c.Id)
+            .ToList();
+        int index = ordered.IndexOf(left);
+        if (index < 0 || index + 1 >= ordered.Count || !ReferenceEquals(ordered[index + 1], right))
+        {
+            return false;
+        }
+
+        track = found;
+        leftIndex = index;
+        return true;
+    }
+
+    private static double GetMaxTransitionDuration(TimelineClip left, TimelineClip right)
+    {
+        double halfShorter = Math.Min(left.Duration.TotalSeconds, right.Duration.TotalSeconds) / 2.0;
+        return Math.Clamp(halfShorter, 0.0, 10.0);
+    }
+
+    private bool UpdateTransitionDuration(Track track, TimelineClip left, TimelineClip right, double seconds)
+    {
+        double max = GetMaxTransitionDuration(left, right);
+        if (max < 0.05)
+        {
+            return false;
+        }
+
+        double clamped = Math.Min(Math.Max(seconds, 0.05), max);
+        var desiredRightStart = left.EndTime - TimeSpan.FromSeconds(clamped);
+        if (desiredRightStart < TimeSpan.Zero)
+        {
+            desiredRightStart = TimeSpan.Zero;
+        }
+
+        var delta = desiredRightStart - right.StartTime;
+        if (delta != TimeSpan.Zero)
+        {
+            ShiftClipsFrom(track, right, delta);
+        }
+
+        ApplyFadeToClipAndLinked(left, clamped, fadeOut: true);
+        ApplyFadeToClipAndLinked(right, clamped, fadeOut: false);
+        ApplyCrossfadesAndSync(track);
+        InvalidateProject();
+        return true;
+    }
+
+    /// <summary>
+    /// Shifts the anchor clip and, when the magnet is enabled, every clip to its right on
+    /// the same track. Linked clips (audio/video partners sharing LinkedGroupId) follow by
+    /// the same delta even when they live on another track.
+    /// </summary>
+    private void ShiftClipsFrom(Track track, TimelineClip anchor, TimeSpan delta)
+    {
+        if (delta == TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var ordered = track.Clips
+            .OrderBy(c => c.StartTime)
+            .ThenBy(c => c.Id)
+            .ToList();
+        int index = ordered.IndexOf(anchor);
+        if (index < 0)
+        {
+            return;
+        }
+
+        var targets = new HashSet<TimelineClip>();
+        if (IsAutoRippleEnabled)
+        {
+            for (int i = index; i < ordered.Count; i++)
+            {
+                targets.Add(ordered[i]);
+            }
+        }
+        else
+        {
+            targets.Add(anchor);
+        }
+
+        var groupIds = targets
+            .Where(c => c.LinkedGroupId.HasValue)
+            .Select(c => c.LinkedGroupId!.Value)
+            .ToHashSet();
+
+        if (groupIds.Count > 0)
+        {
+            foreach (var projectTrack in Project.Tracks)
+            {
+                foreach (var candidate in projectTrack.Clips)
+                {
+                    if (candidate.LinkedGroupId is { } groupId && groupIds.Contains(groupId))
+                    {
+                        targets.Add(candidate);
+                    }
+                }
+            }
+        }
+
+        foreach (var clip in targets)
+        {
+            var newStart = clip.StartTime + delta;
+            clip.StartTime = newStart < TimeSpan.Zero ? TimeSpan.Zero : newStart;
+        }
+    }
+
+    private void ClearTransitionFades(TimelineClip left, TimelineClip right)
+    {
+        ClearFadeOnClipAndLinked(left, fadeOut: true);
+        ClearFadeOnClipAndLinked(right, fadeOut: false);
+    }
+
+    private void ClearFadeOnClipAndLinked(TimelineClip clip, bool fadeOut)
+    {
+        ClearFadeOnSingleClip(clip, fadeOut);
+
+        if (clip.LinkedGroupId is not { } groupId)
+        {
+            return;
+        }
+
+        foreach (var track in Project.Tracks)
+        {
+            foreach (var linked in track.Clips)
+            {
+                if (!ReferenceEquals(linked, clip) && linked.LinkedGroupId == groupId)
+                {
+                    ClearFadeOnSingleClip(linked, fadeOut);
+                }
+            }
+        }
+    }
+
+    private static void ClearFadeOnSingleClip(TimelineClip clip, bool fadeOut)
+    {
+        if (fadeOut)
+        {
+            clip.FadeOutDuration = TimeSpan.Zero;
+            clip.FadeOutIsManual = false;
+        }
+        else
+        {
+            clip.FadeInDuration = TimeSpan.Zero;
+            clip.FadeInIsManual = false;
+        }
     }
 
     private static void ApplyFadeToClip(TimelineClip clip, double seconds, bool fadeOut)
@@ -1946,6 +2678,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             visual.ScaleY = sourceVisual.ScaleY;
             visual.OffsetX = sourceVisual.OffsetX;
             visual.OffsetY = sourceVisual.OffsetY;
+            visual.IsGrayscale = sourceVisual.IsGrayscale;
         }
 
         return clone;
@@ -2363,6 +3096,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
                         _syncingSelection = false;
                     }
                 }
+
+                if (ReferenceEquals(_transitionLeft, clip) || ReferenceEquals(_transitionRight, clip))
+                {
+                    ClearTransitionSelection();
+                }
             }
         }
 
@@ -2382,6 +3120,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (ReferenceEquals(sender, SelectedClip))
         {
             RaiseSelectedClipDisplayProperties();
+        }
+
+        if (ReferenceEquals(sender, _transitionLeft) || ReferenceEquals(sender, _transitionRight))
+        {
+            NotifyTransitionStateChanged();
         }
 
         // Link state or timing changed: refresh the link button and its availability.
@@ -2409,6 +3152,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SelectedScaleYPercent));
         OnPropertyChanged(nameof(SelectedOffsetXPercent));
         OnPropertyChanged(nameof(SelectedOffsetYPercent));
+        OnPropertyChanged(nameof(SelectedGrayscale));
         OnPropertyChanged(nameof(LinkButtonText));
         OnPropertyChanged(nameof(CanToggleLink));
     }

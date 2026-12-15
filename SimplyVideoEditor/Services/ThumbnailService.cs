@@ -100,6 +100,45 @@ public sealed class ThumbnailService : IDisposable
     }
 
     /// <summary>
+    /// Extracts a single preview thumbnail for an imported Media Pool file. Runs on a
+    /// background thread; returns null for unreadable files or audio-only media.
+    /// </summary>
+    public Task<BitmapSource?> GetMediaThumbnailAsync(string filePath)
+    {
+        return Task.Run<BitmapSource?>(() =>
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(filePath))
+                {
+                    return null;
+                }
+
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        return null;
+                    }
+                }
+
+                using var frame = _decoder.GetFrameAtTime(filePath, TimeSpan.Zero);
+                if (frame is null || frame.Width <= 0 || frame.Height <= 0)
+                {
+                    return null;
+                }
+
+                return CreateThumbnail(frame);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ThumbnailService media preview: {ex.Message}");
+                return null;
+            }
+        });
+    }
+
+    /// <summary>
     /// Cancels every in-flight extraction and drops the whole cache. Called when a
     /// project is loaded or created so old strips are not reused by new clips.
     /// </summary>
