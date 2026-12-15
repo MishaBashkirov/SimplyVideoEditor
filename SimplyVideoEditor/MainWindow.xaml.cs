@@ -6,7 +6,9 @@ using System.Windows.Input;
 using System.Windows.Media;
 using SkiaSharp;
 using SimplyVideoEditor.Models;
+using SimplyVideoEditor.Services;
 using SimplyVideoEditor.ViewModels;
+using Track = SimplyVideoEditor.Models.Track;
 
 namespace SimplyVideoEditor
 {
@@ -19,6 +21,35 @@ namespace SimplyVideoEditor
 
         private TextClip? _draggingTextClip;
         private Vector _textDragOffset;
+
+        private VideoClip? _draggingVisualClip;
+        private Vector _visualDragOffset;
+        private readonly Dictionary<string, Size> _visualSizeCache = new(StringComparer.OrdinalIgnoreCase);
+
+        private VideoClip? _resizingVisualClip;
+        private PreviewHandle _resizeHandle;
+        private Rect _resizeStartRect;
+        private double _resizeStartScaleX = 1.0;
+        private double _resizeStartScaleY = 1.0;
+        private double _resizeFitWidth = 1.0;
+        private double _resizeFitHeight = 1.0;
+        private Point _resizeAnchor;
+        private int _resizeSignX;
+        private int _resizeSignY;
+
+        /// <summary>Interactive handle of the picture-in-picture bounding box.</summary>
+        private enum PreviewHandle
+        {
+            None,
+            Northwest,
+            North,
+            Northeast,
+            East,
+            Southeast,
+            South,
+            Southwest,
+            West
+        }
 
         public MainWindow()
         {
@@ -33,6 +64,7 @@ namespace SimplyVideoEditor
             PreviewElement.MouseLeftButtonUp += OnPreviewMouseLeftButtonUp;
             PreviewElement.MouseLeave += OnPreviewMouseLeave;
             PreviewElement.LostMouseCapture += OnPreviewLostMouseCapture;
+            PreviewElement.MouseWheel += OnPreviewMouseWheel;
 
             ViewModel.PreviewInvalidated += OnPreviewInvalidated;
             Timeline.ClipActivated += OnTimelineClipActivated;
@@ -100,60 +132,154 @@ namespace SimplyVideoEditor
             }
 
             var point = e.GetPosition(PreviewElement);
-            var clip = FindTextClipAt(point);
-            if (clip is null || !TryGetProjectPoint(point, false, out var projectPoint))
+            var textClip = FindTextClipAt(point);
+            if (textClip is not null)
             {
+                if (!TryGetProjectPoint(point, false, out var textProjectPoint))
+                {
+                    return;
+                }
+
+                double textProjectWidth = Math.Max(1, ViewModel.Project.Width);
+                double textProjectHeight = Math.Max(1, ViewModel.Project.Height);
+
+                ViewModel.SelectedClip = textClip;
+                _draggingTextClip = textClip;
+                _textDragOffset = new Vector(
+                    textProjectPoint.X / textProjectWidth - textClip.PositionX,
+                    textProjectPoint.Y / textProjectHeight - textClip.PositionY);
+
+                PreviewElement.CaptureMouse();
+                PreviewElement.Cursor = Cursors.SizeAll;
+                e.Handled = true;
                 return;
             }
 
-            double projectWidth = Math.Max(1, ViewModel.Project.Width);
-            double projectHeight = Math.Max(1, ViewModel.Project.Height);
+            var handle = HitTestResizeHandle(point);
+            if (handle != PreviewHandle.None && ViewModel.SelectedClip is VideoClip selectedVisual)
+            {
+                BeginVisualResize(selectedVisual, handle);
+                e.Handled = true;
+                return;
+            }
 
-            ViewModel.SelectedClip = clip;
-            _draggingTextClip = clip;
-            _textDragOffset = new Vector(
-                projectPoint.X / projectWidth - clip.PositionX,
-                projectPoint.Y / projectHeight - clip.PositionY);
+            // A different visual clip under the pointer takes priority over the currently
+            // selected one, so a full-frame clip does not steal clicks from an overlay.
+            var visualHit = FindVisualClipAt(point);
+            if (visualHit is { } visual &&
+                !ReferenceEquals(visual.Clip, ViewModel.SelectedClip) &&
+                TryGetProjectPoint(point, false, out var visualProjectPoint))
+            {
+                ViewModel.SelectedClip = visual.Clip;
+                BeginVisualDrag(visual.Clip, visualProjectPoint);
+                e.Handled = true;
+                return;
+            }
+
+            // Dragging inside the selected bounding box always moves the clip, even when
+            // it fills the whole frame.
+            if (ViewModel.SelectedClip is VideoClip activeVisual &&
+                IsVisualClipActive(activeVisual) &&
+                TryGetProjectPoint(point, false, out var selectedProjectPoint) &&
+                GetVisualClipRect(activeVisual).Contains(selectedProjectPoint))
+            {
+                BeginVisualDrag(activeVisual, selectedProjectPoint);
+                e.Handled = true;
+            }
+        }
+
+        private void BeginVisualDrag(VideoClip clip, Point projectPoint)
+        {
+            _draggingVisualClip = clip;
+
+            var rect = GetVisualClipRect(clip);
+            var center = new Point(rect.Left + rect.Width / 2.0, rect.Top + rect.Height / 2.0);
+            _visualDragOffset = new Vector(projectPoint.X - center.X, projectPoint.Y - center.Y);
 
             PreviewElement.CaptureMouse();
             PreviewElement.Cursor = Cursors.SizeAll;
-            e.Handled = true;
         }
 
         private void OnPreviewMouseMove(object sender, MouseEventArgs e)
         {
             var point = e.GetPosition(PreviewElement);
 
-            if (_draggingTextClip is not { } clip)
+            if (_draggingTextClip is { } textClip)
             {
-                UpdatePreviewCursor(point);
+                if (!TryGetProjectPoint(point, true, out var textProjectPoint))
+                {
+                    return;
+                }
+
+                double textProjectWidth = Math.Max(1, ViewModel.Project.Width);
+                double textProjectHeight = Math.Max(1, ViewModel.Project.Height);
+
+                textClip.PositionX = Math.Clamp(textProjectPoint.X / textProjectWidth - _textDragOffset.X, 0.0, 1.0);
+                textClip.PositionY = Math.Clamp(textProjectPoint.Y / textProjectHeight - _textDragOffset.Y, 0.0, 1.0);
+
+                PreviewElement.Cursor = Cursors.SizeAll;
+                PreviewElement.InvalidateVisual();
+                e.Handled = true;
                 return;
             }
 
-            if (!TryGetProjectPoint(point, true, out var projectPoint))
+            if (_resizingVisualClip is not null)
             {
+                UpdateVisualResize(point);
+                PreviewElement.Cursor = GetHandleCursor(_resizeHandle);
+                PreviewElement.InvalidateVisual();
+                e.Handled = true;
                 return;
             }
 
-            double projectWidth = Math.Max(1, ViewModel.Project.Width);
-            double projectHeight = Math.Max(1, ViewModel.Project.Height);
+            if (_draggingVisualClip is { } visualClip)
+            {
+                if (!TryGetProjectPoint(point, true, out var visualProjectPoint))
+                {
+                    return;
+                }
 
-            clip.PositionX = Math.Clamp(projectPoint.X / projectWidth - _textDragOffset.X, 0.0, 1.0);
-            clip.PositionY = Math.Clamp(projectPoint.Y / projectHeight - _textDragOffset.Y, 0.0, 1.0);
+                double projectWidth = Math.Max(1, ViewModel.Project.Width);
+                double projectHeight = Math.Max(1, ViewModel.Project.Height);
 
-            PreviewElement.Cursor = Cursors.SizeAll;
-            PreviewElement.InvalidateVisual();
-            e.Handled = true;
+                // OffsetX/OffsetY are normalized to the frame size (1.0 = one full frame
+                // width/height); the drag keeps the grabbed point under the pointer.
+                visualClip.OffsetX = Math.Clamp(
+                    (visualProjectPoint.X - _visualDragOffset.X) / projectWidth - 0.5,
+                    -1.0,
+                    1.0);
+                visualClip.OffsetY = Math.Clamp(
+                    (visualProjectPoint.Y - _visualDragOffset.Y) / projectHeight - 0.5,
+                    -1.0,
+                    1.0);
+
+                PreviewElement.Cursor = Cursors.SizeAll;
+                PreviewElement.InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+
+            var handle = HitTestResizeHandle(point);
+            if (handle != PreviewHandle.None)
+            {
+                PreviewElement.Cursor = GetHandleCursor(handle);
+                return;
+            }
+
+            UpdatePreviewCursor(point);
         }
 
         private void OnPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
-            if (_draggingTextClip is null)
+            if (_draggingTextClip is null && _draggingVisualClip is null && _resizingVisualClip is null)
             {
                 return;
             }
 
             _draggingTextClip = null;
+            _draggingVisualClip = null;
+            _resizingVisualClip = null;
+            _resizeHandle = PreviewHandle.None;
 
             if (PreviewElement.IsMouseCaptured)
             {
@@ -164,9 +290,36 @@ namespace SimplyVideoEditor
             e.Handled = true;
         }
 
+        private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (e.Delta == 0)
+            {
+                return;
+            }
+
+            var hit = FindVisualClipAt(e.GetPosition(PreviewElement));
+            if (hit is not { } visual)
+            {
+                return;
+            }
+
+            var clip = visual.Clip;
+            double factor = e.Delta > 0 ? 1.1 : 1.0 / 1.1;
+            clip.ScaleX = Math.Clamp(clip.ScaleX * factor, VideoClip.MinScale, VideoClip.MaxScale);
+            clip.ScaleY = Math.Clamp(clip.ScaleY * factor, VideoClip.MinScale, VideoClip.MaxScale);
+
+            if (!ReferenceEquals(ViewModel.SelectedClip, clip))
+            {
+                ViewModel.SelectedClip = clip;
+            }
+
+            PreviewElement.InvalidateVisual();
+            e.Handled = true;
+        }
+
         private void OnPreviewMouseLeave(object sender, MouseEventArgs e)
         {
-            if (_draggingTextClip is null)
+            if (_draggingTextClip is null && _draggingVisualClip is null && _resizingVisualClip is null)
             {
                 PreviewElement.Cursor = Cursors.Arrow;
             }
@@ -175,11 +328,21 @@ namespace SimplyVideoEditor
         private void OnPreviewLostMouseCapture(object sender, MouseEventArgs e)
         {
             _draggingTextClip = null;
+            _draggingVisualClip = null;
+            _resizingVisualClip = null;
+            _resizeHandle = PreviewHandle.None;
         }
 
         private void UpdatePreviewCursor(Point point)
         {
-            PreviewElement.Cursor = FindTextClipAt(point) is not null
+            var handle = HitTestResizeHandle(point);
+            if (handle != PreviewHandle.None)
+            {
+                PreviewElement.Cursor = GetHandleCursor(handle);
+                return;
+            }
+
+            PreviewElement.Cursor = FindTextClipAt(point) is not null || FindVisualClipAt(point) is not null
                 ? Cursors.SizeAll
                 : Cursors.Arrow;
         }
@@ -293,6 +456,381 @@ namespace SimplyVideoEditor
                 textHeight + padding * 2.0);
         }
 
+        /// <summary>
+        /// Finds the topmost visible video/image under the pointer that can be transformed
+        /// in the preview: clips on the top visual track or clips already resized/moved.
+        /// </summary>
+        private (VideoClip Clip, Track Track)? FindVisualClipAt(Point mousePoint)
+        {
+            if (!TryGetProjectPoint(mousePoint, false, out var projectPoint))
+            {
+                return null;
+            }
+
+            int topVisualLayer = -1;
+            foreach (var track in ViewModel.Project.Tracks)
+            {
+                if ((track.Kind == TrackKind.Video || track.Kind == TrackKind.Image) &&
+                    track.LayerIndex > topVisualLayer)
+                {
+                    topVisualLayer = track.LayerIndex;
+                }
+            }
+
+            if (topVisualLayer < 0)
+            {
+                return null;
+            }
+
+            (VideoClip Clip, Track Track)? hit = null;
+
+            // Iterate in render order so the topmost picture-in-picture clip wins.
+            foreach (var track in ViewModel.Project.Tracks.OrderBy(t => t.LayerIndex))
+            {
+                foreach (var clip in track.Clips.OrderBy(c => c.StartTime))
+                {
+                    if (clip is not VideoClip visual ||
+                        !IsVisualClipActive(visual) ||
+                        (!visual.IsTransformed && track.LayerIndex != topVisualLayer))
+                    {
+                        continue;
+                    }
+
+                    if (GetVisualClipRect(visual).Contains(projectPoint))
+                    {
+                        hit = (visual, track);
+                    }
+                }
+            }
+
+            return hit;
+        }
+
+        private bool IsVisualClipActive(TimelineClip clip)
+        {
+            return clip.Duration > TimeSpan.Zero &&
+                   ViewModel.CurrentTime >= clip.StartTime &&
+                   ViewModel.CurrentTime < clip.EndTime;
+        }
+
+        private Rect GetVisualClipRect(VideoClip clip)
+        {
+            int projectWidth = Math.Max(1, ViewModel.Project.Width);
+            int projectHeight = Math.Max(1, ViewModel.Project.Height);
+
+            TryGetVisualClipSize(clip, out int sourceWidth, out int sourceHeight);
+
+            var rect = FrameCompositorService.CalculateTransformRect(
+                sourceWidth,
+                sourceHeight,
+                projectWidth,
+                projectHeight,
+                clip.ScaleX,
+                clip.ScaleY,
+                clip.OffsetX,
+                clip.OffsetY);
+
+            return new Rect(rect.Left, rect.Top, rect.Width, rect.Height);
+        }
+
+        private bool TryGetVisualClipSize(VideoClip clip, out int width, out int height)
+        {
+            if (!string.IsNullOrWhiteSpace(clip.FilePath) &&
+                _visualSizeCache.TryGetValue(clip.FilePath, out var cached))
+            {
+                width = Math.Max(1, (int)Math.Round(cached.Width));
+                height = Math.Max(1, (int)Math.Round(cached.Height));
+                return true;
+            }
+
+            if (ViewModel.TryGetVisualClipSize(clip, out width, out height))
+            {
+                if (!string.IsNullOrWhiteSpace(clip.FilePath))
+                {
+                    _visualSizeCache[clip.FilePath] = new Size(width, height);
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
+        private void BeginVisualResize(VideoClip clip, PreviewHandle handle)
+        {
+            var rect = GetVisualClipRect(clip);
+
+            _resizingVisualClip = clip;
+            _resizeHandle = handle;
+            _resizeStartRect = rect;
+            _resizeStartScaleX = clip.ScaleX;
+            _resizeStartScaleY = clip.ScaleY;
+            _resizeFitWidth = Math.Max(1.0, rect.Width / Math.Max(VideoClip.MinScale, clip.ScaleX));
+            _resizeFitHeight = Math.Max(1.0, rect.Height / Math.Max(VideoClip.MinScale, clip.ScaleY));
+
+            _resizeAnchor = handle switch
+            {
+                PreviewHandle.Northwest => new Point(rect.Right, rect.Bottom),
+                PreviewHandle.North => new Point(rect.Left + rect.Width / 2.0, rect.Bottom),
+                PreviewHandle.Northeast => new Point(rect.Left, rect.Bottom),
+                PreviewHandle.East => new Point(rect.Left, rect.Top + rect.Height / 2.0),
+                PreviewHandle.Southeast => new Point(rect.Left, rect.Top),
+                PreviewHandle.South => new Point(rect.Left + rect.Width / 2.0, rect.Top),
+                PreviewHandle.Southwest => new Point(rect.Right, rect.Top),
+                PreviewHandle.West => new Point(rect.Right, rect.Top + rect.Height / 2.0),
+                _ => new Point(rect.Left + rect.Width / 2.0, rect.Top + rect.Height / 2.0)
+            };
+
+            (_resizeSignX, _resizeSignY) = handle switch
+            {
+                PreviewHandle.Northwest => (-1, -1),
+                PreviewHandle.North => (0, -1),
+                PreviewHandle.Northeast => (1, -1),
+                PreviewHandle.East => (1, 0),
+                PreviewHandle.Southeast => (1, 1),
+                PreviewHandle.South => (0, 1),
+                PreviewHandle.Southwest => (-1, 1),
+                PreviewHandle.West => (-1, 0),
+                _ => (0, 0)
+            };
+
+            PreviewElement.CaptureMouse();
+            PreviewElement.Cursor = GetHandleCursor(handle);
+        }
+
+        /// <summary>
+        /// Resizes the clip from the grabbed handle. Corners keep the opposite corner fixed
+        /// and scale both axes proportionally; side handles change only one axis.
+        /// </summary>
+        private void UpdateVisualResize(Point mousePoint)
+        {
+            if (_resizingVisualClip is not { } clip ||
+                !TryGetProjectPoint(mousePoint, true, out var pointer))
+            {
+                return;
+            }
+
+            double projectWidth = Math.Max(1, ViewModel.Project.Width);
+            double projectHeight = Math.Max(1, ViewModel.Project.Height);
+
+            double newScaleX = _resizeStartScaleX;
+            double newScaleY = _resizeStartScaleY;
+            bool corner = _resizeSignX != 0 && _resizeSignY != 0;
+
+            if (corner)
+            {
+                double startWidth = Math.Max(1.0, _resizeStartRect.Width);
+                double startHeight = Math.Max(1.0, _resizeStartRect.Height);
+                double dx = _resizeSignX * (pointer.X - _resizeAnchor.X);
+                double dy = _resizeSignY * (pointer.Y - _resizeAnchor.Y);
+                double diagonal = startWidth * startWidth + startHeight * startHeight;
+                double factor = diagonal > 0.0
+                    ? (dx * startWidth + dy * startHeight) / diagonal
+                    : 1.0;
+
+                // Clamp the shared factor so both axes stay inside the allowed range and
+                // the aspect ratio is preserved exactly.
+                double minimumFactor = Math.Max(
+                    VideoClip.MinScale / _resizeStartScaleX,
+                    VideoClip.MinScale / _resizeStartScaleY);
+                double maximumFactor = Math.Min(
+                    VideoClip.MaxScale / _resizeStartScaleX,
+                    VideoClip.MaxScale / _resizeStartScaleY);
+
+                factor = Math.Clamp(factor, minimumFactor, maximumFactor);
+                newScaleX = _resizeStartScaleX * factor;
+                newScaleY = _resizeStartScaleY * factor;
+            }
+            else if (_resizeSignX != 0)
+            {
+                double width = Math.Max(1.0, _resizeSignX * (pointer.X - _resizeAnchor.X));
+                newScaleX = Math.Clamp(width / _resizeFitWidth, VideoClip.MinScale, VideoClip.MaxScale);
+            }
+            else if (_resizeSignY != 0)
+            {
+                double height = Math.Max(1.0, _resizeSignY * (pointer.Y - _resizeAnchor.Y));
+                newScaleY = Math.Clamp(height / _resizeFitHeight, VideoClip.MinScale, VideoClip.MaxScale);
+            }
+
+            clip.ScaleX = newScaleX;
+            clip.ScaleY = newScaleY;
+
+            double drawWidth = _resizeFitWidth * clip.ScaleX;
+            double drawHeight = _resizeFitHeight * clip.ScaleY;
+
+            double centerX = _resizeStartRect.Left + _resizeStartRect.Width / 2.0;
+            double centerY = _resizeStartRect.Top + _resizeStartRect.Height / 2.0;
+
+            if (_resizeSignX != 0)
+            {
+                centerX = _resizeAnchor.X + _resizeSignX * drawWidth / 2.0;
+            }
+
+            if (_resizeSignY != 0)
+            {
+                centerY = _resizeAnchor.Y + _resizeSignY * drawHeight / 2.0;
+            }
+
+            clip.OffsetX = Math.Clamp(centerX / projectWidth - 0.5, -1.0, 1.0);
+            clip.OffsetY = Math.Clamp(centerY / projectHeight - 0.5, -1.0, 1.0);
+        }
+
+        private PreviewHandle HitTestResizeHandle(Point mousePoint)
+        {
+            if (ViewModel.SelectedClip is not VideoClip clip ||
+                !IsVisualClipActive(clip) ||
+                !TryGetPreviewRect(clip, out var rect))
+            {
+                return PreviewHandle.None;
+            }
+
+            const double tolerance = 9.0;
+            double nearestDistance = tolerance * tolerance;
+            var nearest = PreviewHandle.None;
+
+            foreach (var (handle, position) in GetHandlePositions(rect))
+            {
+                double dx = position.X - mousePoint.X;
+                double dy = position.Y - mousePoint.Y;
+                double distance = dx * dx + dy * dy;
+
+                if (distance <= nearestDistance)
+                {
+                    nearestDistance = distance;
+                    nearest = handle;
+                }
+            }
+
+            return nearest;
+        }
+
+        /// <summary>Maps the project-space clip rectangle into preview element coordinates.</summary>
+        private bool TryGetPreviewRect(VideoClip clip, out Rect rect)
+        {
+            rect = Rect.Empty;
+
+            double elementWidth = PreviewElement.ActualWidth;
+            double elementHeight = PreviewElement.ActualHeight;
+            if (elementWidth <= 0.0 || elementHeight <= 0.0)
+            {
+                return false;
+            }
+
+            int projectWidth = Math.Max(1, ViewModel.Project.Width);
+            int projectHeight = Math.Max(1, ViewModel.Project.Height);
+            double scale = Math.Min(elementWidth / projectWidth, elementHeight / projectHeight);
+            if (scale <= 0.0)
+            {
+                return false;
+            }
+
+            double offsetX = (elementWidth - projectWidth * scale) / 2.0;
+            double offsetY = (elementHeight - projectHeight * scale) / 2.0;
+            var projectRect = GetVisualClipRect(clip);
+
+            rect = new Rect(
+                offsetX + projectRect.Left * scale,
+                offsetY + projectRect.Top * scale,
+                projectRect.Width * scale,
+                projectRect.Height * scale);
+            return true;
+        }
+
+        private static (PreviewHandle Handle, Point Position)[] GetHandlePositions(Rect rect)
+        {
+            double left = rect.Left;
+            double right = rect.Right;
+            double top = rect.Top;
+            double bottom = rect.Bottom;
+            double centerX = left + rect.Width / 2.0;
+            double centerY = top + rect.Height / 2.0;
+
+            return new[]
+            {
+                (PreviewHandle.Northwest, new Point(left, top)),
+                (PreviewHandle.North, new Point(centerX, top)),
+                (PreviewHandle.Northeast, new Point(right, top)),
+                (PreviewHandle.East, new Point(right, centerY)),
+                (PreviewHandle.Southeast, new Point(right, bottom)),
+                (PreviewHandle.South, new Point(centerX, bottom)),
+                (PreviewHandle.Southwest, new Point(left, bottom)),
+                (PreviewHandle.West, new Point(left, centerY))
+            };
+        }
+
+        private static Cursor GetHandleCursor(PreviewHandle handle)
+        {
+            return handle switch
+            {
+                PreviewHandle.Northwest or PreviewHandle.Southeast => Cursors.SizeNWSE,
+                PreviewHandle.Northeast or PreviewHandle.Southwest => Cursors.SizeNESW,
+                PreviewHandle.North or PreviewHandle.South => Cursors.SizeNS,
+                PreviewHandle.East or PreviewHandle.West => Cursors.SizeWE,
+                _ => Cursors.Arrow
+            };
+        }
+
+        /// <summary>
+        /// Draws the interactive bounding box and its eight handles in the preview only.
+        /// Export uses the compositor directly, so the frame never contains this overlay.
+        /// </summary>
+        private void DrawTransformOverlay(SKCanvas canvas, float previewScale)
+        {
+            if (ViewModel.SelectedClip is not VideoClip clip ||
+                !IsVisualClipActive(clip))
+            {
+                return;
+            }
+
+            var rect = GetVisualClipRect(clip);
+            if (rect.Width < 1.0 || rect.Height < 1.0)
+            {
+                return;
+            }
+
+            float safeScale = Math.Max(0.0001f, previewScale);
+            float handleHalfSize = 4.0f / safeScale;
+
+            using var borderPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.5f / safeScale,
+                Color = new SKColor(0x4F, 0xC3, 0xF7)
+            };
+
+            canvas.DrawRect(
+                new SKRect((float)rect.Left, (float)rect.Top, (float)rect.Right, (float)rect.Bottom),
+                borderPaint);
+
+            using var handleFillPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Fill,
+                Color = SKColors.White
+            };
+
+            using var handleBorderPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.2f / safeScale,
+                Color = new SKColor(0x20, 0x20, 0x20)
+            };
+
+            foreach (var (_, position) in GetHandlePositions(rect))
+            {
+                var handleRect = new SKRect(
+                    (float)position.X - handleHalfSize,
+                    (float)position.Y - handleHalfSize,
+                    (float)position.X + handleHalfSize,
+                    (float)position.Y + handleHalfSize);
+
+                canvas.DrawRect(handleRect, handleFillPaint);
+                canvas.DrawRect(handleRect, handleBorderPaint);
+            }
+        }
+
         private void PaintPreview(SKCanvas canvas, SKImageInfo info)
         {
             canvas.Clear(new SKColor(0x0A, 0x0A, 0x0A));
@@ -326,6 +864,15 @@ namespace SimplyVideoEditor
             catch (Exception ex)
             {
                 Debug.WriteLine($"Preview rendering failed: {ex}");
+            }
+
+            try
+            {
+                DrawTransformOverlay(canvas, scale);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Transform overlay rendering failed: {ex}");
             }
 
             canvas.Restore();
@@ -429,6 +976,7 @@ namespace SimplyVideoEditor
             PreviewElement.MouseLeftButtonUp -= OnPreviewMouseLeftButtonUp;
             PreviewElement.MouseLeave -= OnPreviewMouseLeave;
             PreviewElement.LostMouseCapture -= OnPreviewLostMouseCapture;
+            PreviewElement.MouseWheel -= OnPreviewMouseWheel;
 
             Timeline.ClipActivated -= OnTimelineClipActivated;
             ViewModel.PreviewInvalidated -= OnPreviewInvalidated;

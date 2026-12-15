@@ -154,7 +154,28 @@ public sealed class FrameCompositorService : IDisposable
             return;
         }
 
-        var destination = CalculateFitRect(frame.Width, frame.Height, projectWidth, projectHeight);
+        double scaleX = 1.0;
+        double scaleY = 1.0;
+        double offsetX = 0.0;
+        double offsetY = 0.0;
+
+        if (clip is VideoClip visual)
+        {
+            scaleX = visual.ScaleX;
+            scaleY = visual.ScaleY;
+            offsetX = visual.OffsetX;
+            offsetY = visual.OffsetY;
+        }
+
+        var destination = CalculateTransformRect(
+            frame.Width,
+            frame.Height,
+            projectWidth,
+            projectHeight,
+            scaleX,
+            scaleY,
+            offsetX,
+            offsetY);
         byte alphaByte = (byte)Math.Clamp(alpha * 255.0, 0, 255);
 
         using var paint = new SKPaint
@@ -258,6 +279,50 @@ public sealed class FrameCompositorService : IDisposable
         float left = (width - drawWidth) / 2f;
         float top = (height - drawHeight) / 2f;
         return new SKRect(left, top, left + drawWidth, top + drawHeight);
+    }
+
+    /// <summary>
+    /// Applies the picture-in-picture transform to the fit rectangle: the frame is scaled
+    /// independently on each axis around its centre and then shifted by a normalized offset
+    /// (1.0 = one full frame width/height). Scale 1.0 and zero offsets reproduce
+    /// <see cref="CalculateFitRect"/>.
+    /// </summary>
+    public static SKRect CalculateTransformRect(
+        int sourceWidth,
+        int sourceHeight,
+        int targetWidth,
+        int targetHeight,
+        double scaleX,
+        double scaleY,
+        double offsetX,
+        double offsetY)
+    {
+        var fit = CalculateFitRect(sourceWidth, sourceHeight, targetWidth, targetHeight);
+
+        float appliedScaleX = (float)Math.Clamp(
+            double.IsFinite(scaleX) ? scaleX : 1.0,
+            VideoClip.MinScale,
+            VideoClip.MaxScale);
+        float appliedScaleY = (float)Math.Clamp(
+            double.IsFinite(scaleY) ? scaleY : 1.0,
+            VideoClip.MinScale,
+            VideoClip.MaxScale);
+        float appliedOffsetX = (float)Math.Clamp(double.IsFinite(offsetX) ? offsetX : 0.0, -1.0, 1.0);
+        float appliedOffsetY = (float)Math.Clamp(double.IsFinite(offsetY) ? offsetY : 0.0, -1.0, 1.0);
+
+        int width = Math.Max(1, targetWidth);
+        int height = Math.Max(1, targetHeight);
+
+        float centerX = (fit.Left + fit.Right) / 2f + appliedOffsetX * width;
+        float centerY = (fit.Top + fit.Bottom) / 2f + appliedOffsetY * height;
+        float drawWidth = Math.Max(1f, fit.Width * appliedScaleX);
+        float drawHeight = Math.Max(1f, fit.Height * appliedScaleY);
+
+        return new SKRect(
+            centerX - drawWidth / 2f,
+            centerY - drawHeight / 2f,
+            centerX + drawWidth / 2f,
+            centerY + drawHeight / 2f);
     }
 
     private static SKColor ParseColor(string? hex, SKColor fallback)

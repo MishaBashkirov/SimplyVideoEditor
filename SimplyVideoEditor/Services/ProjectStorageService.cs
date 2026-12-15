@@ -205,6 +205,22 @@ public sealed class ProjectStorageService
             dto.PositionY = text.PositionY;
         }
 
+        if (clip is VideoClip visual)
+        {
+            dto.ScaleX = visual.ScaleX;
+            dto.ScaleY = visual.ScaleY;
+
+            // Keep the pre-2.1 uniform "scale" field for files that are read by older
+            // builds; it only makes sense while both axes are equal.
+            if (Math.Abs(visual.ScaleX - visual.ScaleY) < 0.0001)
+            {
+                dto.Scale = visual.ScaleX;
+            }
+
+            dto.OffsetX = visual.OffsetX;
+            dto.OffsetY = visual.OffsetY;
+        }
+
         return dto;
     }
 
@@ -243,6 +259,18 @@ public sealed class ProjectStorageService
                 : dto.TextColorHex;
             text.PositionX = Math.Clamp(dto.PositionX ?? 0.5, 0.0, 1.0);
             text.PositionY = Math.Clamp(dto.PositionY ?? 0.5, 0.0, 1.0);
+        }
+
+        if (clip is VideoClip visual)
+        {
+            // Older projects only have the uniform "scale" field; fall back to it so files
+            // saved by version 2.1 open exactly as they looked. Files from before any
+            // transform support default to the fit-to-frame appearance.
+            double legacyScale = dto.Scale ?? 1.0;
+            visual.ScaleX = dto.ScaleX ?? legacyScale;
+            visual.ScaleY = dto.ScaleY ?? legacyScale;
+            visual.OffsetX = dto.OffsetX ?? 0.0;
+            visual.OffsetY = dto.OffsetY ?? 0.0;
         }
 
         return clip;
@@ -324,6 +352,16 @@ public sealed class ProjectStorageService
         public double? PositionX { get; set; }
 
         public double? PositionY { get; set; }
+
+        public double? Scale { get; set; }
+
+        public double? ScaleX { get; set; }
+
+        public double? ScaleY { get; set; }
+
+        public double? OffsetX { get; set; }
+
+        public double? OffsetY { get; set; }
     }
 }
 

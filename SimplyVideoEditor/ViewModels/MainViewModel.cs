@@ -322,6 +322,120 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>True when the selected clip is a video or image and can be transformed.</summary>
+    public bool HasClipTransform => SelectedClip is VideoClip;
+
+    /// <summary>
+    /// When enabled, the single scale slider changes both axes together. Disabling it
+    /// reveals separate "Ширина" and "Высота" sliders.
+    /// </summary>
+    [ObservableProperty]
+    private bool _keepAspectRatio = true;
+
+    /// <summary>True when the properties panel shows separate width/height scale sliders.</summary>
+    public bool ShowSeparateScale => !KeepAspectRatio;
+
+    partial void OnKeepAspectRatioChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowSeparateScale));
+    }
+
+    /// <summary>Uniform picture-in-picture scale as a 5-500 percent value.</summary>
+    public double SelectedScalePercent
+    {
+        get => (SelectedClip as VideoClip)?.ScaleX * 100.0 ?? 100.0;
+        set
+        {
+            if (SelectedClip is not VideoClip clip)
+            {
+                return;
+            }
+
+            clip.Scale = Math.Clamp(value / 100.0, VideoClip.MinScale, VideoClip.MaxScale);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Horizontal scale as a 5-500 percent value.</summary>
+    public double SelectedScaleXPercent
+    {
+        get => (SelectedClip as VideoClip)?.ScaleX * 100.0 ?? 100.0;
+        set
+        {
+            if (SelectedClip is not VideoClip clip)
+            {
+                return;
+            }
+
+            clip.ScaleX = Math.Clamp(value / 100.0, VideoClip.MinScale, VideoClip.MaxScale);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Vertical scale as a 5-500 percent value.</summary>
+    public double SelectedScaleYPercent
+    {
+        get => (SelectedClip as VideoClip)?.ScaleY * 100.0 ?? 100.0;
+        set
+        {
+            if (SelectedClip is not VideoClip clip)
+            {
+                return;
+            }
+
+            clip.ScaleY = Math.Clamp(value / 100.0, VideoClip.MinScale, VideoClip.MaxScale);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Horizontal offset from the frame centre as a -100..100 percent value.</summary>
+    public double SelectedOffsetXPercent
+    {
+        get => (SelectedClip as VideoClip)?.OffsetX * 100.0 ?? 0.0;
+        set
+        {
+            if (SelectedClip is not VideoClip clip)
+            {
+                return;
+            }
+
+            clip.OffsetX = Math.Clamp(value / 100.0, -1.0, 1.0);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Vertical offset from the frame centre as a -100..100 percent value.</summary>
+    public double SelectedOffsetYPercent
+    {
+        get => (SelectedClip as VideoClip)?.OffsetY * 100.0 ?? 0.0;
+        set
+        {
+            if (SelectedClip is not VideoClip clip)
+            {
+                return;
+            }
+
+            clip.OffsetY = Math.Clamp(value / 100.0, -1.0, 1.0);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Resets the selected video/image to 100% scale and the centre of the frame.</summary>
+    [RelayCommand]
+    private void ResetTransform()
+    {
+        if (SelectedClip is not VideoClip clip)
+        {
+            return;
+        }
+
+        clip.Scale = 1.0;
+        clip.OffsetX = 0.0;
+        clip.OffsetY = 0.0;
+        RaiseSelectedClipDisplayProperties();
+        InvalidatePreview();
+    }
+
     partial void OnCurrentTimeChanged(TimeSpan value)
     {
         OnPropertyChanged(nameof(CurrentTimeDisplay));
@@ -383,6 +497,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         OnPropertyChanged(nameof(SelectedTextClip));
         OnPropertyChanged(nameof(SelectedClipHasAudio));
+        OnPropertyChanged(nameof(HasClipTransform));
         RaiseSelectedClipDisplayProperties();
         NotifySelectionState();
         InvalidatePreview();
@@ -462,6 +577,37 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _compositor.DrawFrame(canvas, Project, CurrentTime);
+    }
+
+    /// <summary>
+    /// Returns the native pixel size of the selected visual clip's frame at the playhead.
+    /// Used by the preview for hit testing the transformed picture-in-picture rectangle.
+    /// </summary>
+    public bool TryGetVisualClipSize(VideoClip clip, out int width, out int height)
+    {
+        width = Math.Max(1, Project.Width);
+        height = Math.Max(1, Project.Height);
+
+        if (clip is null || string.IsNullOrWhiteSpace(clip.FilePath))
+        {
+            return false;
+        }
+
+        var localTime = CurrentTime - clip.StartTime;
+        if (localTime < TimeSpan.Zero)
+        {
+            localTime = TimeSpan.Zero;
+        }
+
+        using var frame = _decoder.GetFrameAtTime(clip.FilePath, clip.SourceOffset + localTime);
+        if (frame is null || frame.Width <= 0 || frame.Height <= 0)
+        {
+            return false;
+        }
+
+        width = frame.Width;
+        height = frame.Height;
+        return true;
     }
 
     /// <summary>
@@ -645,20 +791,65 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return clip;
     }
 
-    public void MoveClip(TimelineClip clip, Track track, TimeSpan newStartTime, bool independentEditing = false)
+    /// <summary>
+    /// True when a clip may live on the given track: audio clips only move between audio
+    /// tracks, visual clips move between video/image lanes, and text between visual lanes.
+    /// </summary>
+    public static bool CanMoveClipToTrack(TimelineClip clip, Track track)
     {
+        ArgumentNullException.ThrowIfNull(clip);
+        ArgumentNullException.ThrowIfNull(track);
+
+        return clip switch
+        {
+            AudioClip => track.Kind == TrackKind.Audio,
+            TextClip => track.Kind != TrackKind.Audio,
+            _ => track.Kind is TrackKind.Video or TrackKind.Image
+        };
+    }
+
+    /// <summary>
+    /// Moves a clip in time and, optionally, to another compatible track. Linked audio keeps
+    /// its LinkedGroupId and follows the video (and vice versa) in time only.
+    /// </summary>
+    public void MoveClip(
+        TimelineClip clip,
+        Track sourceTrack,
+        Track targetTrack,
+        TimeSpan newStartTime,
+        bool independentEditing = false)
+    {
+        ArgumentNullException.ThrowIfNull(clip);
+        ArgumentNullException.ThrowIfNull(sourceTrack);
+        ArgumentNullException.ThrowIfNull(targetTrack);
+
         if (newStartTime < TimeSpan.Zero)
         {
             newStartTime = TimeSpan.Zero;
         }
 
+        var currentTrack = FindTrack(clip) ?? sourceTrack;
+        if (!CanMoveClipToTrack(clip, targetTrack))
+        {
+            targetTrack = currentTrack;
+        }
+
+        bool trackChanged = !ReferenceEquals(currentTrack, targetTrack);
         var delta = newStartTime - clip.StartTime;
-        if (delta == TimeSpan.Zero)
+        if (delta == TimeSpan.Zero && !trackChanged)
         {
             return;
         }
 
         var linked = independentEditing ? null : FindLinkedClip(clip);
+
+        if (trackChanged)
+        {
+            // Add to the new track before removing from the old one so the clip stays
+            // selected while the collection notifications are processed.
+            targetTrack.Clips.Add(clip);
+            currentTrack.Clips.Remove(clip);
+        }
 
         clip.StartTime = newStartTime;
 
@@ -667,7 +858,35 @@ public partial class MainViewModel : ObservableObject, IDisposable
             linkedClip.Clip.StartTime = Max(TimeSpan.Zero, linkedClip.Clip.StartTime + delta);
         }
 
-        RippleAfterEdit(clip, track, linked);
+        if (IsAutoRippleEnabled)
+        {
+            // The magnet repacks both lanes: the one the clip left and the one it joined.
+            if (trackChanged)
+            {
+                RippleTrack(currentTrack);
+            }
+
+            RippleTrack(targetTrack, clip);
+
+            if (linked is { } linkedRipple && !ReferenceEquals(linkedRipple.Track, targetTrack))
+            {
+                RippleTrack(linkedRipple.Track, linkedRipple.Clip);
+            }
+        }
+        else
+        {
+            if (trackChanged)
+            {
+                ApplyCrossfades(currentTrack);
+            }
+
+            ApplyCrossfadesAndSync(targetTrack);
+
+            if (linked is { } linkedFades && !ReferenceEquals(linkedFades.Track, targetTrack))
+            {
+                ApplyCrossfadesAndSync(linkedFades.Track);
+            }
+        }
 
         if (linked is { } synced)
         {
@@ -1720,6 +1939,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         clone.FadeOutDuration = source.FadeOutDuration;
         clone.FadeInIsManual = source.FadeInIsManual;
         clone.FadeOutIsManual = source.FadeOutIsManual;
+
+        if (clone is VideoClip visual && source is VideoClip sourceVisual)
+        {
+            visual.ScaleX = sourceVisual.ScaleX;
+            visual.ScaleY = sourceVisual.ScaleY;
+            visual.OffsetX = sourceVisual.OffsetX;
+            visual.OffsetY = sourceVisual.OffsetY;
+        }
+
         return clone;
     }
 
@@ -2113,6 +2341,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
             foreach (TimelineClip clip in e.OldItems)
             {
                 clip.PropertyChanged -= OnClipPropertyChanged;
+
+                // Moving a clip between tracks removes it from the old collection after it
+                // has already been added to the new one; keep it selected in that case.
+                if (Project.Tracks.Any(track => track.Clips.Contains(clip)))
+                {
+                    continue;
+                }
+
                 SelectedClips.Remove(clip);
 
                 if (ReferenceEquals(SelectedClip, clip))
@@ -2167,6 +2403,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SelectedFadeOutSeconds));
         OnPropertyChanged(nameof(SelectedClipDurationSeconds));
         OnPropertyChanged(nameof(SelectedFontSize));
+        OnPropertyChanged(nameof(HasClipTransform));
+        OnPropertyChanged(nameof(SelectedScalePercent));
+        OnPropertyChanged(nameof(SelectedScaleXPercent));
+        OnPropertyChanged(nameof(SelectedScaleYPercent));
+        OnPropertyChanged(nameof(SelectedOffsetXPercent));
+        OnPropertyChanged(nameof(SelectedOffsetYPercent));
         OnPropertyChanged(nameof(LinkButtonText));
         OnPropertyChanged(nameof(CanToggleLink));
     }

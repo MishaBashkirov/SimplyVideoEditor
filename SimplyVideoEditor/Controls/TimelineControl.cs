@@ -859,7 +859,21 @@ public sealed class TimelineControl : FrameworkElement
                 break;
 
             case DragMode.Move when _dragClip is not null && _dragTrack is not null:
-                _subscribedViewModel.MoveClip(_dragClip, _dragTrack, _dragClipStart + delta, independentEditing);
+                // Vertical movement switches the clip to a compatible track under the
+                // pointer; leaving the track rows keeps the current lane.
+                var targetTrack = HitTestTrack(point, out _) ?? _dragTrack;
+                if (!MainViewModel.CanMoveClipToTrack(_dragClip, targetTrack))
+                {
+                    targetTrack = _dragTrack;
+                }
+
+                _subscribedViewModel.MoveClip(
+                    _dragClip,
+                    _dragTrack,
+                    targetTrack,
+                    _dragClipStart + delta,
+                    independentEditing);
+                _dragTrack = targetTrack;
                 break;
 
             case DragMode.TrimStart when _dragClip is not null && _dragTrack is not null:

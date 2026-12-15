@@ -638,6 +638,116 @@
                                                Style="{StaticResource ValueText}" />
                                 </Grid>
 
+                                <StackPanel Margin="0,6,0,0"
+                                            Visibility="{Binding HasClipTransform, Converter={StaticResource BoolToVisibility}}">
+                                    <Border Background="#FF242424" Height="1" Margin="0,4,0,6" />
+                                    <TextBlock Text="Трансформация (Размер и позиция)" Style="{StaticResource FieldLabel}" />
+
+                                    <CheckBox Content="Сохранять пропорции"
+                                              IsChecked="{Binding KeepAspectRatio, Mode=TwoWay}"
+                                              Foreground="{StaticResource ValueBrush}"
+                                              FontSize="11"
+                                              Margin="0,2,0,4"
+                                              ToolTip="Масштабировать ширину и высоту синхронно" />
+
+                                    <StackPanel Visibility="{Binding KeepAspectRatio, Converter={StaticResource BoolToVisibility}}">
+                                        <Grid Margin="0,1,0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="76" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="56" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Масштаб (%)"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11"
+                                                       VerticalAlignment="Center" />
+                                            <Slider Grid.Column="1" Style="{StaticResource DarkSlider}"
+                                                    Minimum="5" Maximum="500"
+                                                    Value="{Binding SelectedScalePercent, Mode=TwoWay}" />
+                                            <TextBox Grid.Column="2" Style="{StaticResource FieldTextBox}"
+                                                     Margin="8,0,0,0" Padding="5,2" Language="en-US"
+                                                     Text="{Binding SelectedScalePercent, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat={}{0:F0}}" />
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel Visibility="{Binding ShowSeparateScale, Converter={StaticResource BoolToVisibility}}">
+                                        <Grid Margin="0,1,0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="76" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="56" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Ширина (%)"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11"
+                                                       VerticalAlignment="Center" />
+                                            <Slider Grid.Column="1" Style="{StaticResource DarkSlider}"
+                                                    Minimum="5" Maximum="500"
+                                                    Value="{Binding SelectedScaleXPercent, Mode=TwoWay}" />
+                                            <TextBox Grid.Column="2" Style="{StaticResource FieldTextBox}"
+                                                     Margin="8,0,0,0" Padding="5,2" Language="en-US"
+                                                     Text="{Binding SelectedScaleXPercent, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat={}{0:F0}}" />
+                                        </Grid>
+
+                                        <Grid Margin="0,3,0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="76" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="56" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Высота (%)"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11"
+                                                       VerticalAlignment="Center" />
+                                            <Slider Grid.Column="1" Style="{StaticResource DarkSlider}"
+                                                    Minimum="5" Maximum="500"
+                                                    Value="{Binding SelectedScaleYPercent, Mode=TwoWay}" />
+                                            <TextBox Grid.Column="2" Style="{StaticResource FieldTextBox}"
+                                                     Margin="8,0,0,0" Padding="5,2" Language="en-US"
+                                                     Text="{Binding SelectedScaleYPercent, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat={}{0:F0}}" />
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <Grid Margin="0,3,0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="76" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="56" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Смещение X %"
+                                                   Foreground="{StaticResource MutedBrush}" FontSize="11"
+                                                   VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" Style="{StaticResource DarkSlider}"
+                                                Minimum="-100" Maximum="100"
+                                                Value="{Binding SelectedOffsetXPercent, Mode=TwoWay}" />
+                                        <TextBox Grid.Column="2" Style="{StaticResource FieldTextBox}"
+                                                 Margin="8,0,0,0" Padding="5,2" Language="en-US"
+                                                 Text="{Binding SelectedOffsetXPercent, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat={}{0:F0}}" />
+                                    </Grid>
+
+                                    <Grid Margin="0,3,0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="76" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="56" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Смещение Y %"
+                                                   Foreground="{StaticResource MutedBrush}" FontSize="11"
+                                                   VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" Style="{StaticResource DarkSlider}"
+                                                Minimum="-100" Maximum="100"
+                                                Value="{Binding SelectedOffsetYPercent, Mode=TwoWay}" />
+                                        <TextBox Grid.Column="2" Style="{StaticResource FieldTextBox}"
+                                                 Margin="8,0,0,0" Padding="5,2" Language="en-US"
+                                                 Text="{Binding SelectedOffsetYPercent, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat={}{0:F0}}" />
+                                    </Grid>
+
+                                    <Button Content="Сбросить"
+                                            Command="{Binding ResetTransformCommand}"
+                                            Style="{StaticResource ToolButton}"
+                                            HorizontalAlignment="Stretch"
+                                            Margin="0,6,0,4"
+                                            Padding="10,6"
+                                            ToolTip="Вернуть масштаб 100% и центр кадра (0, 0)" />
+                                </StackPanel>
+
                                 <StackPanel>
                                     <StackPanel.Style>
                                         <Style TargetType="StackPanel">

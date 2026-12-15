@@ -95,6 +95,15 @@ public static class VideoExportService
         copy.Volume = source.Volume;
         copy.FadeInIsManual = source.FadeInIsManual;
         copy.FadeOutIsManual = source.FadeOutIsManual;
+
+        if (copy is VideoClip visual && source is VideoClip sourceVisual)
+        {
+            visual.ScaleX = sourceVisual.ScaleX;
+            visual.ScaleY = sourceVisual.ScaleY;
+            visual.OffsetX = sourceVisual.OffsetX;
+            visual.OffsetY = sourceVisual.OffsetY;
+        }
+
         return copy;
     }
 
