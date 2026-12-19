@@ -76,6 +76,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private TimelineClip? _selectedClip;
 
+    /// <summary>
+    /// Safe preview mode: the 8-handle transform frame, dragging and wheel scaling of
+    /// visual clips work only while this is enabled (toolbar toggle or the T key).
+    /// </summary>
+    [ObservableProperty]
+    private bool _isTransformModeEnabled = false;
+
     private TimelineClip? _transitionLeft;
     private TimelineClip? _transitionRight;
     private Track? _transitionTrack;
@@ -1121,7 +1128,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Text overlay track, if the user has not removed it.</summary>
-    private Track? GetTextTrack()
+    public Track? GetTextTrack()
     {
         return Project.Tracks
             .Where(t => t.Kind == TrackKind.Text)
@@ -1129,13 +1136,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
             .FirstOrDefault();
     }
 
-    /// <summary>Creates a text clip on the text track (or the topmost track) at the playhead.</summary>
-    public TextClip? AddTextClip()
-    {
-        return AddTextClip("Новый текст", 72, "#FFFFFFFF", 0.5, 0.5);
-    }
-
-    private TextClip? AddTextClip(string text, double fontSize, string colorHex, double positionX, double positionY)
+    private TextClip? AddTextClip(
+        string text,
+        double fontSize,
+        string colorHex,
+        double positionX,
+        double positionY,
+        TimeSpan? startTime = null,
+        bool preservePosition = false)
     {
         var track = GetTextTrack() ?? Project.Tracks.OrderByDescending(t => t.LayerIndex).FirstOrDefault();
         if (track is null)
@@ -1143,7 +1151,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return null;
         }
 
-        var clip = new TextClip(text, CurrentTime, DefaultTextDuration)
+        var start = startTime ?? CurrentTime;
+        if (start < TimeSpan.Zero)
+        {
+            start = TimeSpan.Zero;
+        }
+
+        var clip = new TextClip(text, start, DefaultTextDuration)
         {
             FontSize = fontSize,
             TextColorHex = colorHex,
@@ -1153,7 +1167,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         track.Clips.Add(clip);
 
-        if (IsAutoRippleEnabled)
+        if (IsAutoRippleEnabled && !preservePosition)
         {
             RippleTrack(track, clip);
         }
@@ -1167,22 +1181,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return clip;
     }
 
-    /// <summary>Adds a preconfigured text clip from the Text tab presets at the playhead.</summary>
-    [RelayCommand]
-    private void AddTextPreset(string? preset)
+    /// <summary>
+    /// Creates a standard text clip at the given timeline position. Used when the
+    /// "Обычный текст" tile is dropped onto the text track under the mouse pointer; the
+    /// user then adjusts font size, colour and position in the properties inspector.
+    /// </summary>
+    public TextClip? AddTextAt(TimeSpan startTime)
     {
-        switch ((preset ?? string.Empty).Trim().ToLowerInvariant())
-        {
-            case "title-center":
-                AddTextClip("Заголовок", 96, "#FFFFFFFF", 0.5, 0.5);
-                break;
-            case "subtitle-bottom":
-                AddTextClip("Субтитры", 44, "#FFFFFFFF", 0.5, 0.9);
-                break;
-            case "banner":
-                AddTextClip("БАННЕР", 120, "#FFFFD54F", 0.5, 0.5);
-                break;
-        }
+        var start = startTime < TimeSpan.Zero ? TimeSpan.Zero : startTime;
+        return AddTextClip("Новый текст", 72, "#FFFFFFFF", 0.5, 0.5, start, preservePosition: true);
     }
 
     /// <summary>
@@ -1632,12 +1639,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         CurrentTime = TimeSpan.Zero;
     }
 
-    [RelayCommand]
-    private void AddText()
-    {
-        AddTextClip();
-    }
-
     /// <summary>Opens a file dialog and inserts the selected media files at the playhead.</summary>
     [RelayCommand]
     private void AddMedia()
@@ -2030,76 +2031,29 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// One-click transitions from the Transitions tab: Fade In/Out (1 s) or a
-    /// cross-dissolve with the following clip on the same track.
+    /// Toggles the black-and-white filter on a visual clip. Used when the "Ч/Б фильтр"
+    /// effect tile is dropped onto a clip on the timeline.
     /// </summary>
-    [RelayCommand]
-    private void ApplyTransition(string? transition)
+    public bool ToggleGrayscaleEffect(TimelineClip clip)
     {
-        if (SelectedClip is not { } clip)
+        ArgumentNullException.ThrowIfNull(clip);
+
+        if (clip is not VideoClip visual)
         {
-            ShowStatus("Сначала выберите клип на таймлайне");
-            return;
-        }
-
-        switch ((transition ?? string.Empty).Trim().ToLowerInvariant())
-        {
-            case "fade-in":
-                ApplyFadeToClipAndLinked(clip, 1.0, fadeOut: false);
-                ShowStatus("Применено плавное появление (1 с)");
-                break;
-            case "fade-out":
-                ApplyFadeToClipAndLinked(clip, 1.0, fadeOut: true);
-                ShowStatus("Применено плавное затухание (1 с)");
-                break;
-            case "cross-dissolve":
-                if (!ApplyCrossDissolve(clip))
-                {
-                    return;
-                }
-
-                ShowStatus("Применено плавное перетекание (Cross-Dissolve)");
-                break;
-            default:
-                return;
-        }
-
-        OnPropertyChanged(nameof(SelectedFadeInSeconds));
-        OnPropertyChanged(nameof(SelectedFadeOutSeconds));
-        InvalidateProject();
-    }
-
-    private bool ApplyCrossDissolve(TimelineClip clip)
-    {
-        var track = FindTrack(clip);
-        if (track is null)
-        {
+            ShowStatus("Ч/Б фильтр применяется к видео и изображениям");
             return false;
         }
 
-        var ordered = track.Clips
-            .OrderBy(c => c.StartTime)
-            .ThenBy(c => c.Id)
-            .ToList();
-        int index = ordered.IndexOf(clip);
-        var next = index >= 0 && index + 1 < ordered.Count ? ordered[index + 1] : null;
+        visual.IsGrayscale = !visual.IsGrayscale;
 
-        if (next is null)
+        if (!ReferenceEquals(SelectedClip, visual))
         {
-            // Last clip on the track: dissolve in and out of the selected clip.
-            double half = Math.Min(0.5, Math.Max(0.0, clip.Duration.TotalSeconds / 2.0));
-            ApplyFadeToClipAndLinked(clip, half, fadeOut: false);
-            ApplyFadeToClipAndLinked(clip, half, fadeOut: true);
-            return true;
+            SelectedClip = visual;
         }
 
-        if (clip is not VideoClip || next is not VideoClip)
-        {
-            ShowStatus("Переход Cross-Dissolve применяется к видео и изображениям");
-            return false;
-        }
-
-        return ApplyCrossDissolveTransition(clip, next, 1.0);
+        OnPropertyChanged(nameof(SelectedGrayscale));
+        ShowStatus(visual.IsGrayscale ? "Ч/Б фильтр включён" : "Ч/Б фильтр выключен");
+        return true;
     }
 
     /// <summary>

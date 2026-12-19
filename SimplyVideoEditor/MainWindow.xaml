@@ -8,6 +8,7 @@
         xmlns:controls="clr-namespace:SimplyVideoEditor.Controls"
         mc:Ignorable="d"
         Title="{Binding WindowTitle}"
+        Icon="pack://application:,,,/Icons/iconka.ico"
         Height="900" Width="1500"
         MinHeight="700" MinWidth="1100"
         WindowStartupLocation="CenterScreen"
@@ -200,6 +201,54 @@
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="CardBorder" Property="Background" Value="#FF1C222B" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact square tile used by the Text, Transitions and Effects tabs. A single
+             click only selects the tile (bright frame); press and drag carries it onto the
+             timeline. The detailed description lives in the ToolTip. -->
+        <Style x:Key="LibraryTile" TargetType="RadioButton">
+            <Setter Property="Width" Value="82" />
+            <Setter Property="Height" Value="82" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Foreground" Value="#FFEDEDED" />
+            <Setter Property="Background" Value="#FF202020" />
+            <Setter Property="BorderBrush" Value="#FF2E2E2E" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="5,4" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="TileBorder"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Stretch"
+                                              VerticalAlignment="Stretch" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TileBorder" Property="Background" Value="#FF28303C" />
+                                <Setter TargetName="TileBorder" Property="BorderBrush" Value="#FF3F6FB5" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="TileBorder" Property="Background" Value="#FF22324A" />
+                                <Setter TargetName="TileBorder" Property="BorderBrush" Value="#FF4FC3F7" />
+                                <Setter TargetName="TileBorder" Property="BorderThickness" Value="2" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45" />
@@ -736,72 +785,39 @@
                         </Grid>
                     </TabItem>
 
-                    <!-- Text presets -->
+                    <!-- Text: single basic text tool -->
                     <TabItem Header="Текст" Style="{StaticResource DarkTabItem}">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="8">
-                                <Button Content="+ Добавить обычный текст"
-                                        Command="{Binding AddTextCommand}"
-                                        Style="{StaticResource AccentButton}"
-                                        HorizontalAlignment="Stretch"
-                                        Margin="0,0,0,10"
-                                        Padding="12,6"
-                                        ToolTip="Добавить текстовый клип на курсор" />
-
-                                <TextBlock Text="Пресеты стилей"
+                                <TextBlock Text="Текст на таймлайн"
                                            Foreground="{StaticResource MutedBrush}"
                                            FontSize="11"
                                            Margin="0,0,0,6" />
 
-                                <Button Command="{Binding AddTextPresetCommand}"
-                                        CommandParameter="title-center"
-                                        Style="{StaticResource CardButton}"
-                                        ToolTip="Добавить заголовок по центру кадра">
-                                    <StackPanel>
-                                        <TextBlock Text="Заголовок по центру"
-                                                   FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource ValueBrush}" />
-                                        <TextBlock Text="Крупный белый текст 96 px в центре кадра"
-                                                   FontSize="10.5"
-                                                   Foreground="{StaticResource MutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </Button>
+                                <WrapPanel x:Name="TextTilesPanel"
+                                           PreviewMouseLeftButtonDown="OnLibraryTilePreviewMouseLeftButtonDown"
+                                           PreviewMouseMove="OnLibraryTilePreviewMouseMove"
+                                           PreviewMouseLeftButtonUp="OnLibraryTilePreviewMouseLeftButtonUp">
+                                    <RadioButton GroupName="LibraryTiles"
+                                                 Style="{StaticResource LibraryTile}"
+                                                 Tag="text:plain"
+                                                 ToolTip="Обычный текст 72 px по центру кадра. Перетащите на текстовую дорожку таймлайна — стандартный TextClip появится ровно под курсором; размер, шрифт и позицию можно настроить в инспекторе свойств">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Row="0" Text="T" FontSize="26" FontWeight="Bold"
+                                                       Foreground="#FFE8E8E8"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Row="1" Text="Обычный текст" FontSize="11"
+                                                       TextWrapping="Wrap" TextAlignment="Center"
+                                                       Foreground="{StaticResource MutedBrush}" />
+                                        </Grid>
+                                    </RadioButton>
+                                </WrapPanel>
 
-                                <Button Command="{Binding AddTextPresetCommand}"
-                                        CommandParameter="subtitle-bottom"
-                                        Style="{StaticResource CardButton}"
-                                        ToolTip="Добавить субтитры в нижней части кадра">
-                                    <StackPanel>
-                                        <TextBlock Text="Субтитры снизу"
-                                                   FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource ValueBrush}" />
-                                        <TextBlock Text="Белый текст 44 px в нижней трети кадра"
-                                                   FontSize="10.5"
-                                                   Foreground="{StaticResource MutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </Button>
-
-                                <Button Command="{Binding AddTextPresetCommand}"
-                                        CommandParameter="banner"
-                                        Style="{StaticResource CardButton}"
-                                        ToolTip="Добавить крупный жёлтый баннер">
-                                    <StackPanel>
-                                        <TextBlock Text="Крупный баннер"
-                                                   FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource ValueBrush}" />
-                                        <TextBlock Text="Жёлтый текст 120 px по центру кадра"
-                                                   FontSize="10.5"
-                                                   Foreground="{StaticResource MutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </Button>
-
-                                <TextBlock Text="Пресет добавляет настроенный текстовый клип на дорожку текста в позицию курсора."
+                                <TextBlock Text="Клик выделяет плитку. Перетащите её на текстовую дорожку таймлайна — стандартный TextClip появится ровно под курсором; размер, шрифт и позицию настройте в инспекторе свойств."
                                            Foreground="#FF6A6A6A"
                                            FontSize="10.5"
                                            TextWrapping="Wrap"
@@ -810,71 +826,40 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <!-- Transitions -->
+                    <!-- Transitions: single Cross-Dissolve tile for a clip joint -->
                     <TabItem Header="Переходы" Style="{StaticResource DarkTabItem}">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="8">
-                                <TextBlock Text="Применить к выбранному клипу:"
+                                <TextBlock Text="Переход на стык клипов"
                                            Foreground="{StaticResource MutedBrush}"
                                            FontSize="11"
                                            Margin="0,0,0,6" />
 
-                                <Button x:Name="CrossDissolveCard"
-                                        Command="{Binding ApplyTransitionCommand}"
-                                        CommandParameter="cross-dissolve"
-                                        Style="{StaticResource CardButton}"
-                                        PreviewMouseLeftButtonDown="OnTransitionCardPreviewMouseLeftButtonDown"
-                                        PreviewMouseMove="OnTransitionCardPreviewMouseMove"
-                                        PreviewMouseLeftButtonUp="OnTransitionCardPreviewMouseLeftButtonUp"
-                                        ToolTip="Перетащите карточку на стык двух клипов на таймлайне или нажмите, чтобы применить к выбранному клипу">
-                                    <StackPanel>
-                                        <TextBlock Text="Плавное перетекание (Cross-Dissolve)"
-                                                   FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource ValueBrush}"
-                                                   TextWrapping="Wrap" />
-                                        <TextBlock Text="Перетащите на стык клипов на таймлайне или нажмите для применения к выбранному клипу (1 с)"
-                                                   FontSize="10.5"
-                                                   Foreground="{StaticResource MutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </Button>
+                                <WrapPanel x:Name="TransitionTilesPanel"
+                                           PreviewMouseLeftButtonDown="OnLibraryTilePreviewMouseLeftButtonDown"
+                                           PreviewMouseMove="OnLibraryTilePreviewMouseMove"
+                                           PreviewMouseLeftButtonUp="OnLibraryTilePreviewMouseLeftButtonUp">
+                                    <RadioButton GroupName="LibraryTiles"
+                                                 Style="{StaticResource LibraryTile}"
+                                                 Tag="transition:cross-dissolve"
+                                                 ToolTip="Плавное перетекание (Cross-Dissolve) 1 с. Перетащите на стык двух видео или изображений на таймлайне (в пределах 25 px)">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Row="0" Text="⇄" FontSize="28"
+                                                       FontFamily="Segoe UI Symbol"
+                                                       Foreground="#FF4FC3F7"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Row="1" Text="Перетекание" FontSize="11"
+                                                       TextWrapping="Wrap" TextAlignment="Center"
+                                                       Foreground="{StaticResource MutedBrush}" />
+                                        </Grid>
+                                    </RadioButton>
+                                </WrapPanel>
 
-                                <Button Command="{Binding ApplyTransitionCommand}"
-                                        CommandParameter="fade-in"
-                                        Style="{StaticResource CardButton}"
-                                        ToolTip="Плавное появление из чёрного за 1 секунду">
-                                    <StackPanel>
-                                        <TextBlock Text="Плавное появление (Fade In 1 с)"
-                                                   FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource ValueBrush}"
-                                                   TextWrapping="Wrap" />
-                                        <TextBlock Text="Клип плавно появляется из чёрного за 1 секунду"
-                                                   FontSize="10.5"
-                                                   Foreground="{StaticResource MutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </Button>
-
-                                <Button Command="{Binding ApplyTransitionCommand}"
-                                        CommandParameter="fade-out"
-                                        Style="{StaticResource CardButton}"
-                                        ToolTip="Плавное затухание в чёрный за 1 секунду">
-                                    <StackPanel>
-                                        <TextBlock Text="Плавное затухание (Fade Out 1 с)"
-                                                   FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource ValueBrush}"
-                                                   TextWrapping="Wrap" />
-                                        <TextBlock Text="Клип плавно исчезает в чёрный за 1 секунду"
-                                                   FontSize="10.5"
-                                                   Foreground="{StaticResource MutedBrush}"
-                                                   TextWrapping="Wrap"
-                                                   Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </Button>
-
-                                <TextBlock Text="Переход применяется к выделенному клипу и связанному с ним аудио."
+                                <TextBlock Text="Клик выделяет плитку. Перетащите «Перетекание» на стык двух видео или изображений на таймлайне — клипы перекроются с плавным растворением кадра и звука. Длительность перехода настраивается в инспекторе свойств."
                                            Foreground="#FF6A6A6A"
                                            FontSize="10.5"
                                            TextWrapping="Wrap"
@@ -883,45 +868,92 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <!-- Effects: groundwork for chroma key and colour correction -->
+                    <!-- Effects: grayscale tile plus placeholders for chroma key and colour grading -->
                     <TabItem Header="Эффекты" Style="{StaticResource DarkTabItem}">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Margin="8">
-                                <Border Background="#FF202020"
-                                        BorderBrush="#FF2E2E2E"
-                                        BorderThickness="1"
-                                        CornerRadius="5"
-                                        Padding="10,8"
-                                        Margin="0,0,0,8">
-                                    <StackPanel>
-                                        <TextBlock Text="Фильтры"
-                                                   Foreground="{StaticResource MutedBrush}"
-                                                   FontSize="11"
-                                                   Margin="0,0,0,4" />
-                                        <CheckBox Content="Черно-белый фильтр"
-                                                  IsChecked="{Binding SelectedGrayscale, Mode=TwoWay}"
-                                                  IsEnabled="{Binding HasClipTransform}"
-                                                  Foreground="{StaticResource ValueBrush}"
-                                                  FontSize="12"
-                                                  ToolTip="Применить чёрно-белый эффект к выбранному видео или изображению" />
-                                        <TextBlock Text="Применяется к выбранному клипу"
-                                                   Foreground="#FF6A6A6A"
-                                                   FontSize="10.5"
-                                                   Margin="0,4,0,0" />
-                                    </StackPanel>
-                                </Border>
+                                <TextBlock Text="Клик выделяет плитку. Перетащите эффект на клип на таймлайне:"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           FontSize="11"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,6" />
+
+                                <WrapPanel x:Name="EffectTilesPanel"
+                                           PreviewMouseLeftButtonDown="OnLibraryTilePreviewMouseLeftButtonDown"
+                                           PreviewMouseMove="OnLibraryTilePreviewMouseMove"
+                                           PreviewMouseLeftButtonUp="OnLibraryTilePreviewMouseLeftButtonUp">
+                                    <RadioButton GroupName="LibraryTiles"
+                                                 Style="{StaticResource LibraryTile}"
+                                                 Tag="effect:grayscale"
+                                                 ToolTip="Чёрно-белый фильтр. Перетащите на видео или изображение на таймлайне, чтобы включить или выключить эффект">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Row="0" Text="◐" FontSize="26"
+                                                       FontFamily="Segoe UI Symbol"
+                                                       Foreground="#FFE8E8E8"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Row="1" Text="Ч/Б фильтр" FontSize="11"
+                                                       TextWrapping="Wrap" TextAlignment="Center"
+                                                       Foreground="{StaticResource MutedBrush}" />
+                                        </Grid>
+                                    </RadioButton>
+
+                                    <RadioButton GroupName="LibraryTiles"
+                                                 Style="{StaticResource LibraryTile}"
+                                                 Tag="effect:chroma-key"
+                                                 IsEnabled="False"
+                                                 ToolTip="Хромакей — в разработке (архитектурный задел для следующего шага)">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Row="0" Text="◔" FontSize="26"
+                                                       FontFamily="Segoe UI Symbol"
+                                                       Foreground="{StaticResource MutedBrush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Row="1" Text="Хромакей" FontSize="11"
+                                                       TextWrapping="Wrap" TextAlignment="Center"
+                                                       Foreground="{StaticResource MutedBrush}" />
+                                        </Grid>
+                                    </RadioButton>
+
+                                    <RadioButton GroupName="LibraryTiles"
+                                                 Style="{StaticResource LibraryTile}"
+                                                 Tag="effect:color-grade"
+                                                 IsEnabled="False"
+                                                 ToolTip="Цветокоррекция и LUT-пресеты — в разработке">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Row="0" Text="◑" FontSize="26"
+                                                       FontFamily="Segoe UI Symbol"
+                                                       Foreground="{StaticResource MutedBrush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Row="1" Text="Цветокор." FontSize="11"
+                                                       TextWrapping="Wrap" TextAlignment="Center"
+                                                       Foreground="{StaticResource MutedBrush}" />
+                                        </Grid>
+                                    </RadioButton>
+                                </WrapPanel>
 
                                 <Border Background="#FF1F1F1F"
                                         BorderBrush="#FF2E2E2E"
                                         BorderThickness="1"
                                         CornerRadius="5"
-                                        Padding="10">
+                                        Padding="10"
+                                        Margin="0,4,0,0">
                                     <StackPanel>
                                         <TextBlock Text="Хромакей и фильтры"
                                                    FontSize="12"
                                                    FontWeight="SemiBold"
                                                    Foreground="{StaticResource ValueBrush}" />
-                                        <TextBlock Text="В разработке — архитектурный задел для следующего шага: цветокоррекция, хромакей и LUT-пресеты."
+                                        <TextBlock Text="Плитки «Хромакей» и «Цветокор.» — архитектурный задел для следующих шагов: хромакей, цветокоррекция и LUT-пресеты."
                                                    FontSize="10.5"
                                                    Foreground="{StaticResource MutedBrush}"
                                                    TextWrapping="Wrap"
@@ -985,6 +1017,15 @@
                                     FontFamily="Segoe UI Symbol" FontSize="14"
                                     Focusable="False"
                                     ToolTip="Стоп (в начало)" />
+                            <ToggleButton Content="⤢ Трансформация (T)"
+                                          IsChecked="{Binding IsTransformModeEnabled, Mode=TwoWay}"
+                                          Style="{StaticResource ToggleToolButton}"
+                                          Height="30"
+                                          Margin="8,0,0,0"
+                                          Padding="10,0"
+                                          FontSize="11.5"
+                                          Focusable="False"
+                                          ToolTip="Режим трансформации: интерактивная рамка с 8 маркерами, перетаскивание и масштаб колесиком (клавиша T)" />
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"

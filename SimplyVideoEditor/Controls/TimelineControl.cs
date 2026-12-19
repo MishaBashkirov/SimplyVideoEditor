@@ -43,8 +43,15 @@ public sealed class TimelineControl : FrameworkElement
     private const double MinClipWidth = 3.0;
     private const double TransitionJointHitRadius = 25.0;
 
-    /// <summary>Drag-and-drop data format used to drop a Cross-Dissolve from the Transitions tab.</summary>
+    // Cross-Dissolve tile dragged from the Transitions tab.
+    // Payload: "cross-dissolve".
     public const string TransitionDragFormat = "SimplyVideoEditor.Transition.CrossDissolve";
+
+    /// <summary>Drag-and-drop data format used to drop the "Обычный текст" tile.</summary>
+    public const string TextDragFormat = "SimplyVideoEditor.Text";
+
+    /// <summary>Drag-and-drop data format used to drop effect tiles from the Effects tab.</summary>
+    public const string EffectDragFormat = "SimplyVideoEditor.Effect";
 
     private static readonly Brush BackgroundBrush = MakeBrush(0x14, 0x14, 0x14);
     private static readonly Brush RulerBackgroundBrush = MakeBrush(0x20, 0x20, 0x20);
@@ -82,6 +89,10 @@ public sealed class TimelineControl : FrameworkElement
     private static readonly Pen TransitionBadgeSelectedPen = MakePen(Color.FromRgb(0xFF, 0xD2, 0x4D), 2.0);
     private static readonly Brush TransitionDropFillBrush = MakeBrush(0x38, 0x4F, 0xE3, 0xFF);
     private static readonly Pen TransitionDropPen = MakePen(Color.FromRgb(0x4F, 0xE3, 0xFF), 2.5);
+    private static readonly Brush TextDropHighlightBrush = MakeBrush(0x3A, 0xC4, 0x7A, 0x2C);
+    private static readonly Pen TextDropPen = MakePen(Color.FromRgb(0xFF, 0xB7, 0x4D), 2.0);
+    private static readonly Brush ClipDropFillBrush = MakeBrush(0x36, 0xFF, 0xD2, 0x4D);
+    private static readonly Pen ClipDropPen = MakePen(Color.FromRgb(0xFF, 0xD2, 0x4D), 2.5);
     private static readonly Typeface UiTypeface = new("Segoe UI");
     private static readonly Typeface MonoTypeface = new("Consolas");
 
@@ -102,6 +113,9 @@ public sealed class TimelineControl : FrameworkElement
     private TimelineClip? _transitionDropLeft;
     private TimelineClip? _transitionDropRight;
     private TimeSpan _transitionDropJointTime;
+    private Track? _clipDropTrack;
+    private TimelineClip? _clipDropClip;
+    private bool _dropIsTextPreset;
 
     private enum DragMode
     {
@@ -200,6 +214,7 @@ public sealed class TimelineControl : FrameworkElement
         DrawClips(drawingContext, tracks);
         DrawTransitionBadges(drawingContext, tracks);
         DrawTransitionDropHighlight(drawingContext, tracks);
+        DrawClipDropHighlight(drawingContext, tracks);
         DrawDropHighlight(drawingContext, tracks);
         DrawPlayhead(drawingContext, height);
     }
@@ -685,6 +700,39 @@ public sealed class TimelineControl : FrameworkElement
         _transitionDropJointTime = TimeSpan.Zero;
     }
 
+    private void ClearClipDropState()
+    {
+        _clipDropTrack = null;
+        _clipDropClip = null;
+    }
+
+    /// <summary>
+    /// Finds the clip under the pointer together with its track. Used when a fade or an
+    /// effect tile is dragged over the timeline.
+    /// </summary>
+    private bool FindClipUnderPoint(Point point, out Track? track, out TimelineClip? clip)
+    {
+        track = null;
+        clip = null;
+
+        var hoveredTrack = HitTestTrack(point, out int rowIndex);
+        if (hoveredTrack is null)
+        {
+            return false;
+        }
+
+        var row = GetTrackRect(rowIndex, ActualWidth);
+        var hit = HitTestClip(hoveredTrack, row, point);
+        if (hit is null)
+        {
+            return false;
+        }
+
+        track = hoveredTrack;
+        clip = hit;
+        return true;
+    }
+
     private void DrawClipBody(DrawingContext dc, Rect row, TimelineClip clip)
     {
         var rect = GetClipRect(row, clip);
@@ -796,6 +844,25 @@ public sealed class TimelineControl : FrameworkElement
         dc.Pop();
     }
 
+    private void DrawClipDropHighlight(DrawingContext dc, List<Track> tracks)
+    {
+        if (_clipDropTrack is null || _clipDropClip is null)
+        {
+            return;
+        }
+
+        int index = tracks.IndexOf(_clipDropTrack);
+        if (index < 0)
+        {
+            return;
+        }
+
+        var row = GetTrackRect(index, ActualWidth);
+        var rect = GetClipRect(row, _clipDropClip);
+        rect.Inflate(2.0, 2.0);
+        dc.DrawRoundedRectangle(ClipDropFillBrush, ClipDropPen, rect, 4.0, 4.0);
+    }
+
     private void DrawDropHighlight(DrawingContext dc, List<Track> tracks)
     {
         if (_dropTrack is null)
@@ -810,12 +877,13 @@ public sealed class TimelineControl : FrameworkElement
         }
 
         var row = GetTrackRect(index, ActualWidth);
-        dc.DrawRectangle(DropHighlightBrush, null, row);
+        dc.DrawRectangle(_dropIsTextPreset ? TextDropHighlightBrush : DropHighlightBrush, null, row);
 
         double x = TimeToX(_dropTime);
         if (x >= HeaderWidth && x <= ActualWidth)
         {
-            dc.DrawLine(SelectedClipPen, new Point(x, row.Top), new Point(x, row.Bottom));
+            dc.DrawLine(_dropIsTextPreset ? TextDropPen : SelectedClipPen,
+                new Point(x, row.Top), new Point(x, row.Bottom));
         }
     }
 
@@ -1525,10 +1593,14 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        var point = e.GetPosition(this);
+
         if (e.Data.GetDataPresent(TransitionDragFormat))
         {
             _dropTrack = null;
-            var point = e.GetPosition(this);
+            _dropIsTextPreset = false;
+            ClearClipDropState();
+
             if (FindNearestVisualJoint(point, out var jointTrack, out var jointLeft, out var jointRight, out var jointTime) &&
                 jointTrack is not null && jointLeft is not null && jointRight is not null)
             {
@@ -1549,7 +1621,47 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        if (e.Data.GetDataPresent(TextDragFormat))
+        {
+            ClearTransitionDropState();
+            ClearClipDropState();
+            var textTrack = _subscribedViewModel.GetTextTrack();
+            _dropTrack = textTrack;
+            _dropTime = XToTime(point.X);
+            _dropIsTextPreset = true;
+            e.Effects = textTrack is null ? DragDropEffects.None : DragDropEffects.Copy;
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
+        if (e.Data.GetDataPresent(EffectDragFormat))
+        {
+            _dropTrack = null;
+            _dropIsTextPreset = false;
+            ClearTransitionDropState();
+            ClearClipDropState();
+
+            if (FindClipUnderPoint(point, out var targetTrack, out var targetClip) &&
+                targetTrack is not null && targetClip is VideoClip)
+            {
+                _clipDropTrack = targetTrack;
+                _clipDropClip = targetClip;
+                e.Effects = DragDropEffects.Copy;
+            }
+            else
+            {
+                e.Effects = DragDropEffects.None;
+            }
+
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
         ClearTransitionDropState();
+        ClearClipDropState();
+        _dropIsTextPreset = false;
 
         string[]? files = GetDroppedFiles(e.Data);
         if (files is null)
@@ -1561,12 +1673,11 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
-        var point2 = e.GetPosition(this);
-        var hoveredTrack = HitTestTrack(point2, out _);
+        var hoveredTrack = HitTestTrack(point, out _);
         var track = _subscribedViewModel.ResolveDropTrack(files[0], hoveredTrack);
 
         _dropTrack = track;
-        _dropTime = XToTime(point2.X);
+        _dropTime = XToTime(point.X);
         e.Effects = track is null ? DragDropEffects.None : DragDropEffects.Copy;
         e.Handled = true;
         InvalidateVisual();
@@ -1575,8 +1686,7 @@ public sealed class TimelineControl : FrameworkElement
     protected override void OnDragLeave(DragEventArgs e)
     {
         base.OnDragLeave(e);
-        _dropTrack = null;
-        ClearTransitionDropState();
+        ClearDropState();
         InvalidateVisual();
         e.Handled = true;
     }
@@ -1591,12 +1701,48 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
+        var point = e.GetPosition(this);
+
+        if (e.Data.GetDataPresent(TextDragFormat))
+        {
+            var created = _subscribedViewModel.AddTextAt(XToTime(point.X));
+            ClearDropState();
+            InvalidateVisual();
+            e.Handled = true;
+
+            _subscribedViewModel.StatusMessage = created is not null
+                ? "Текст добавлен на дорожку в позицию курсора"
+                : "Нет текстовой дорожки для добавления текста";
+            return;
+        }
+
+        if (e.Data.GetDataPresent(EffectDragFormat))
+        {
+            string effect = e.Data.GetData(EffectDragFormat) as string ?? "grayscale";
+            bool applied = false;
+            if (FindClipUnderPoint(point, out _, out var effectClip) && effectClip is not null &&
+                string.Equals(effect, "grayscale", StringComparison.OrdinalIgnoreCase))
+            {
+                applied = _subscribedViewModel.ToggleGrayscaleEffect(effectClip);
+            }
+
+            ClearDropState();
+            InvalidateVisual();
+            e.Handled = true;
+
+            if (!applied)
+            {
+                _subscribedViewModel.StatusMessage = "Отпустите эффект на видео или изображении на таймлайне";
+            }
+
+            return;
+        }
+
         if (e.Data.GetDataPresent(TransitionDragFormat))
         {
-            var transitionPoint = e.GetPosition(this);
             bool applied = false;
             if (FindNearestVisualJoint(
-                    transitionPoint,
+                    point,
                     out _,
                     out var jointLeft,
                     out var jointRight,
@@ -1607,13 +1753,14 @@ public sealed class TimelineControl : FrameworkElement
                 applied = _subscribedViewModel.ApplyCrossDissolveTransition(jointLeft, jointRight, 1.0);
             }
 
-            ClearTransitionDropState();
+            ClearDropState();
             InvalidateVisual();
             e.Handled = true;
 
             if (!applied)
             {
-                _subscribedViewModel.StatusMessage = "Отпустите переход на стыке двух видео или изображений (в пределах 25 px)";
+                _subscribedViewModel.StatusMessage =
+                    "Отпустите переход на стыке двух видео или изображений (в пределах 25 px)";
             }
 
             return;
@@ -1627,7 +1774,6 @@ public sealed class TimelineControl : FrameworkElement
             return;
         }
 
-        var point = e.GetPosition(this);
         var hoveredTrack = HitTestTrack(point, out _);
         var insertTime = XToTime(point.X);
         Track? currentTrack = hoveredTrack;
@@ -1657,7 +1803,9 @@ public sealed class TimelineControl : FrameworkElement
     {
         _dropTrack = null;
         _dropTime = TimeSpan.Zero;
+        _dropIsTextPreset = false;
         ClearTransitionDropState();
+        ClearClipDropState();
     }
 
     private static string[]? GetDroppedFiles(IDataObject data)

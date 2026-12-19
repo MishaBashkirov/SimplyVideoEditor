@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -43,8 +44,8 @@ namespace SimplyVideoEditor
         private MediaPoolItem? _mediaPoolDragCandidate;
         private bool _mediaPoolPointerPressed;
 
-        private Point _transitionDragStartPoint;
-        private bool _transitionPointerPressed;
+        private Point _libraryTileDragStartPoint;
+        private FrameworkElement? _libraryTileDragCandidate;
 
         /// <summary>Interactive handle of the picture-in-picture bounding box.</summary>
         private enum PreviewHandle
@@ -76,8 +77,36 @@ namespace SimplyVideoEditor
             PreviewElement.MouseWheel += OnPreviewMouseWheel;
 
             ViewModel.PreviewInvalidated += OnPreviewInvalidated;
+            ViewModel.PropertyChanged += OnViewModelPropertyChanged;
             Timeline.ClipActivated += OnTimelineClipActivated;
             Closed += OnWindowClosed;
+        }
+
+        /// <summary>
+        /// Repaints the preview overlay when the safe transform mode is toggled and cancels
+        /// an in-flight visual drag/resize when the mode is switched off.
+        /// </summary>
+        private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != nameof(MainViewModel.IsTransformModeEnabled))
+            {
+                return;
+            }
+
+            if (!ViewModel.IsTransformModeEnabled)
+            {
+                bool wasVisualInteraction = _draggingVisualClip is not null || _resizingVisualClip is not null;
+                _draggingVisualClip = null;
+                _resizingVisualClip = null;
+                _resizeHandle = PreviewHandle.None;
+
+                if (wasVisualInteraction && PreviewElement.IsMouseCaptured)
+                {
+                    PreviewElement.ReleaseMouseCapture();
+                }
+            }
+
+            PreviewElement.InvalidateVisual();
         }
 
         private void OnPreviewInvalidated(object? sender, EventArgs e)
@@ -199,45 +228,89 @@ namespace SimplyVideoEditor
         }
 
         /// <summary>
-        /// Starts a drag of the Cross-Dissolve card toward the timeline once the pointer
-        /// moves beyond the system drag threshold. A plain click still executes the
-        /// button command and applies the transition to the selected clip.
+        /// Marks the clicked library tile as selected (bright frame) and remembers it as a
+        /// drag candidate. A single click never adds anything to the timeline; the tile is
+        /// only applied when dragged onto the timeline and dropped.
         /// </summary>
-        private void OnTransitionCardPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        private void OnLibraryTilePreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            _transitionPointerPressed = e.ChangedButton == MouseButton.Left;
-            _transitionDragStartPoint = e.GetPosition(CrossDissolveCard);
+            _libraryTileDragCandidate = null;
+
+            if (e.ChangedButton != MouseButton.Left)
+            {
+                return;
+            }
+
+            if (FindAncestor<RadioButton>(e.OriginalSource as DependencyObject) is not { } tile ||
+                tile.Tag is not string tag ||
+                string.IsNullOrWhiteSpace(tag))
+            {
+                return;
+            }
+
+            tile.IsChecked = true;
+            _libraryTileDragCandidate = tile;
+            _libraryTileDragStartPoint = e.GetPosition(this);
         }
 
-        private void OnTransitionCardPreviewMouseMove(object sender, MouseEventArgs e)
+        private void OnLibraryTilePreviewMouseMove(object sender, MouseEventArgs e)
         {
-            if (!_transitionPointerPressed)
+            if (_libraryTileDragCandidate is not { } tile || tile.Tag is not string tag)
             {
                 return;
             }
 
             if (e.LeftButton != MouseButtonState.Pressed)
             {
-                _transitionPointerPressed = false;
+                _libraryTileDragCandidate = null;
                 return;
             }
 
-            var position = e.GetPosition(CrossDissolveCard);
-            if (Math.Abs(position.X - _transitionDragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance &&
-                Math.Abs(position.Y - _transitionDragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance)
+            var position = e.GetPosition(this);
+            if (Math.Abs(position.X - _libraryTileDragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(position.Y - _libraryTileDragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance)
             {
                 return;
             }
 
-            _transitionPointerPressed = false;
+            _libraryTileDragCandidate = null;
 
-            var data = new DataObject(TimelineControl.TransitionDragFormat, "cross-dissolve");
-            DragDrop.DoDragDrop(CrossDissolveCard, data, DragDropEffects.Copy);
+            var data = CreateLibraryDragData(tag);
+            if (data is null)
+            {
+                return;
+            }
+
+            DragDrop.DoDragDrop(tile, data, DragDropEffects.Copy);
         }
 
-        private void OnTransitionCardPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        private void OnLibraryTilePreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
-            _transitionPointerPressed = false;
+            _libraryTileDragCandidate = null;
+        }
+
+        /// <summary>
+        /// Converts a tile Tag ("text:plain", "transition:cross-dissolve", "effect:grayscale")
+        /// into the drag data expected by the timeline.
+        /// </summary>
+        private static DataObject? CreateLibraryDragData(string tag)
+        {
+            int separator = tag.IndexOf(':');
+            if (separator <= 0 || separator + 1 >= tag.Length)
+            {
+                return null;
+            }
+
+            string kind = tag[..separator];
+            string payload = tag[(separator + 1)..];
+
+            return kind switch
+            {
+                "text" => new DataObject(TimelineControl.TextDragFormat, payload),
+                "transition" => new DataObject(TimelineControl.TransitionDragFormat, payload),
+                "effect" => new DataObject(TimelineControl.EffectDragFormat, payload),
+                _ => null
+            };
         }
 
         /// <summary>Double-clicking a Media Pool card inserts the source at the playhead.</summary>
@@ -328,6 +401,13 @@ namespace SimplyVideoEditor
                 return;
             }
 
+            // Safe preview mode: the transform frame, clip dragging and wheel scaling are
+            // active only while the transform mode toggle (or the T key) is switched on.
+            if (!ViewModel.IsTransformModeEnabled)
+            {
+                return;
+            }
+
             var handle = HitTestResizeHandle(point);
             if (handle != PreviewHandle.None && ViewModel.SelectedClip is VideoClip selectedVisual)
             {
@@ -393,6 +473,12 @@ namespace SimplyVideoEditor
                 PreviewElement.Cursor = Cursors.SizeAll;
                 PreviewElement.InvalidateVisual();
                 e.Handled = true;
+                return;
+            }
+
+            if (!ViewModel.IsTransformModeEnabled)
+            {
+                UpdatePreviewCursor(point);
                 return;
             }
 
@@ -465,7 +551,7 @@ namespace SimplyVideoEditor
 
         private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
         {
-            if (e.Delta == 0)
+            if (e.Delta == 0 || !ViewModel.IsTransformModeEnabled)
             {
                 return;
             }
@@ -508,14 +594,19 @@ namespace SimplyVideoEditor
 
         private void UpdatePreviewCursor(Point point)
         {
-            var handle = HitTestResizeHandle(point);
-            if (handle != PreviewHandle.None)
+            if (ViewModel.IsTransformModeEnabled)
             {
-                PreviewElement.Cursor = GetHandleCursor(handle);
-                return;
+                var handle = HitTestResizeHandle(point);
+                if (handle != PreviewHandle.None)
+                {
+                    PreviewElement.Cursor = GetHandleCursor(handle);
+                    return;
+                }
             }
 
-            PreviewElement.Cursor = FindTextClipAt(point) is not null || FindVisualClipAt(point) is not null
+            bool overMovable = FindTextClipAt(point) is not null ||
+                               (ViewModel.IsTransformModeEnabled && FindVisualClipAt(point) is not null);
+            PreviewElement.Cursor = overMovable
                 ? Cursors.SizeAll
                 : Cursors.Arrow;
         }
@@ -949,7 +1040,8 @@ namespace SimplyVideoEditor
         /// </summary>
         private void DrawTransformOverlay(SKCanvas canvas, float previewScale)
         {
-            if (ViewModel.SelectedClip is not VideoClip clip ||
+            if (!ViewModel.IsTransformModeEnabled ||
+                ViewModel.SelectedClip is not VideoClip clip ||
                 !IsVisualClipActive(clip))
             {
                 return;
@@ -1129,6 +1221,14 @@ namespace SimplyVideoEditor
             {
                 ViewModel.SplitAtPlayhead();
                 e.Handled = true;
+                return;
+            }
+
+            // T toggles the safe preview transform mode (bounding box, drag, wheel scale).
+            if (!ctrl && !alt && e.Key == Key.T)
+            {
+                ViewModel.IsTransformModeEnabled = !ViewModel.IsTransformModeEnabled;
+                e.Handled = true;
             }
         }
 
@@ -1162,6 +1262,7 @@ namespace SimplyVideoEditor
 
             Timeline.ClipActivated -= OnTimelineClipActivated;
             ViewModel.PreviewInvalidated -= OnPreviewInvalidated;
+            ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
             ViewModel.Dispose();
         }
     }
