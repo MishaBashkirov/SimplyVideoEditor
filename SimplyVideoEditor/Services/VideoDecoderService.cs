@@ -39,6 +39,21 @@ public sealed unsafe class VideoDecoderService : IDisposable
     /// </summary>
     public SKBitmap? GetFrameAtTime(string filePath, TimeSpan time)
     {
+        return GetFrameAtTime(filePath, time, 0, 0, highQuality: true);
+    }
+
+    /// <summary>
+    /// Returns a frame of the video at the specified position scaled to fit inside
+    /// <paramref name="maxWidth"/> x <paramref name="maxHeight"/> (pass 0 for the native size).
+    /// Preview requests use fast bilinear FFmpeg scaling, export requests use high-quality bicubic scaling.
+    /// </summary>
+    public SKBitmap? GetFrameAtTime(
+        string filePath,
+        TimeSpan time,
+        int maxWidth,
+        int maxHeight,
+        bool highQuality)
+    {
         if (string.IsNullOrWhiteSpace(filePath))
         {
             return null;
@@ -65,8 +80,13 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 if (IsImageFile(fullPath))
                 {
                     var image = GetOrLoadImage(fullPath);
-                    LastError = image is null ? LastError : null;
-                    return image?.Copy();
+                    if (image is null)
+                    {
+                        return null;
+                    }
+
+                    LastError = null;
+                    return ScaleImage(image, maxWidth, maxHeight, highQuality);
                 }
 
                 EnsureFfmpegInitialized();
@@ -77,7 +97,7 @@ public sealed unsafe class VideoDecoderService : IDisposable
                     _videoContexts[fullPath] = context;
                 }
 
-                var frame = context.GetFrame(time);
+                var frame = context.GetFrame(time, maxWidth, maxHeight, highQuality);
                 LastError = frame is null ? context.LastError : null;
                 return frame;
             }
@@ -236,6 +256,64 @@ public sealed unsafe class VideoDecoderService : IDisposable
 
         _imageCache[fullPath] = bitmap;
         return bitmap;
+    }
+
+    /// <summary>
+    /// Scales a cached still image to fit the requested bounds without modifying the cache.
+    /// Preview rendering avoids upscaling small images; export uses the target bounds directly.
+    /// </summary>
+    private static SKBitmap ScaleImage(SKBitmap source, int maxWidth, int maxHeight, bool highQuality)
+    {
+        int sourceWidth = source.Width;
+        int sourceHeight = source.Height;
+        if (sourceWidth <= 0 || sourceHeight <= 0)
+        {
+            return source.Copy();
+        }
+
+        double scale = 1.0;
+        if (maxWidth > 0 || maxHeight > 0)
+        {
+            double scaleX = maxWidth > 0 ? maxWidth / (double)sourceWidth : double.PositiveInfinity;
+            double scaleY = maxHeight > 0 ? maxHeight / (double)sourceHeight : double.PositiveInfinity;
+            scale = Math.Min(scaleX, scaleY);
+            if (!highQuality)
+            {
+                scale = Math.Min(1.0, scale);
+            }
+
+            if (!double.IsFinite(scale) || scale <= 0.0)
+            {
+                scale = 1.0;
+            }
+        }
+
+        int outputWidth = Math.Max(1, (int)Math.Round(sourceWidth * scale));
+        int outputHeight = Math.Max(1, (int)Math.Round(sourceHeight * scale));
+        if (outputWidth == sourceWidth && outputHeight == sourceHeight)
+        {
+            return source.Copy();
+        }
+
+        var info = new SKImageInfo(outputWidth, outputHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
+        var bitmap = new SKBitmap(info);
+        try
+        {
+            using var canvas = new SKCanvas(bitmap);
+            canvas.Clear(SKColors.Transparent);
+            using var paint = new SKPaint { IsAntialias = true };
+            canvas.DrawBitmap(
+                source,
+                new SKRect(0, 0, outputWidth, outputHeight),
+                new SKSamplingOptions(SKFilterMode.Linear),
+                paint);
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
     }
 
     private static TimeSpan? ProbeDuration(string filePath)
@@ -408,12 +486,17 @@ public sealed unsafe class VideoDecoderService : IDisposable
     /// </summary>
     private sealed unsafe class VideoFileContext : IDisposable
     {
+        private static readonly AVCodecContext_get_format D3D11GetFormat = GetD3D11Format;
+
         private readonly AVFormatContext* _formatContext;
-        private readonly AVCodecContext* _codecContext;
+        private AVCodecContext* _codecContext;
+        private AVBufferRef* _hwDeviceContext;
+        private bool _hardwareDecoding;
         private readonly AVPacket* _packet;
         private readonly AVFrame* _decodedFrame;
         private readonly AVFrame* _displayFrame;
         private readonly AVFrame* _nextFrame;
+        private readonly AVFrame* _cpuFrame;
         private readonly int _videoStreamIndex;
         private readonly AVRational _timeBase;
         private readonly long _streamStartTime;
@@ -423,6 +506,13 @@ public sealed unsafe class VideoDecoderService : IDisposable
         private AVPixelFormat _swsSourceFormat;
         private int _swsWidth;
         private int _swsHeight;
+        private int _swsDstWidth;
+        private int _swsDstHeight;
+        private bool _swsHighQuality;
+
+        private int _requestedMaxWidth;
+        private int _requestedMaxHeight;
+        private bool _requestedHighQuality = true;
 
         private bool _hasDisplayFrame;
         private bool _hasNextFrame;
@@ -435,12 +525,16 @@ public sealed unsafe class VideoDecoderService : IDisposable
         private VideoFileContext(
             AVFormatContext* formatContext,
             AVCodecContext* codecContext,
+            AVBufferRef* hwDeviceContext,
+            bool hardwareDecoding,
             int videoStreamIndex,
             AVRational timeBase,
             long streamStartTime)
         {
             _formatContext = formatContext;
             _codecContext = codecContext;
+            _hwDeviceContext = hwDeviceContext;
+            _hardwareDecoding = hardwareDecoding;
             _videoStreamIndex = videoStreamIndex;
             _timeBase = timeBase;
             _streamStartTime = streamStartTime;
@@ -448,19 +542,102 @@ public sealed unsafe class VideoDecoderService : IDisposable
             _decodedFrame = ffmpeg.av_frame_alloc();
             _displayFrame = ffmpeg.av_frame_alloc();
             _nextFrame = ffmpeg.av_frame_alloc();
+            _cpuFrame = ffmpeg.av_frame_alloc();
 
-            if (_packet is null || _decodedFrame is null || _displayFrame is null || _nextFrame is null)
+            if (_packet is null || _decodedFrame is null || _displayFrame is null || _nextFrame is null || _cpuFrame is null)
             {
                 throw new InvalidOperationException("Не удалось выделить память FFmpeg.");
             }
 
-            _maxForwardGap = SecondsToTimestamp(2.0);
+            _maxForwardGap = SecondsToTimestamp(0.5);
+        }
+
+        private static AVPixelFormat GetD3D11Format(AVCodecContext* context, AVPixelFormat* formats)
+        {
+            for (int i = 0; formats[i] != AVPixelFormat.AV_PIX_FMT_NONE; i++)
+            {
+                if (formats[i] == AVPixelFormat.AV_PIX_FMT_D3D11)
+                {
+                    return AVPixelFormat.AV_PIX_FMT_D3D11;
+                }
+            }
+
+            return AVPixelFormat.AV_PIX_FMT_NONE;
+        }
+
+        private static bool DecoderSupportsD3D11(AVCodec* decoder)
+        {
+            if (decoder is null)
+            {
+                return false;
+            }
+
+            for (int i = 0; ; i++)
+            {
+                var config = ffmpeg.avcodec_get_hw_config(decoder, i);
+                if (config is null)
+                {
+                    break;
+                }
+
+                if (config->device_type == AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA &&
+                    config->pix_fmt == AVPixelFormat.AV_PIX_FMT_D3D11 &&
+                    (config->methods & (int)AvCodecHwConfigMethod.AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static AVCodecContext* AllocateCodecContext(AVStream* stream, AVCodec* decoder)
+        {
+            AVCodecContext* context = ffmpeg.avcodec_alloc_context3(decoder);
+            if (context is null)
+            {
+                return null;
+            }
+
+            int result = ffmpeg.avcodec_parameters_to_context(context, stream->codecpar);
+            if (result < 0)
+            {
+                ffmpeg.avcodec_free_context(&context);
+                return null;
+            }
+
+            context->pkt_timebase = stream->time_base;
+            return context;
+        }
+
+        private static AVCodecContext* CreateSoftwareCodecContext(AVStream* stream, AVCodec* decoder)
+        {
+            AVCodecContext* context = AllocateCodecContext(stream, decoder);
+            if (context is null)
+            {
+                return null;
+            }
+
+            // Automatic frame/slice multithreading for the CPU fallback path.
+            context->thread_count = 0;
+            context->thread_type = ffmpeg.FF_THREAD_FRAME | ffmpeg.FF_THREAD_SLICE;
+
+            int result = ffmpeg.avcodec_open2(context, decoder, null);
+            if (result < 0)
+            {
+                ffmpeg.avcodec_free_context(&context);
+                return null;
+            }
+
+            return context;
         }
 
         public static VideoFileContext Open(string filePath)
         {
             AVFormatContext* formatContext = null;
             AVCodecContext* codecContext = null;
+            AVBufferRef* hwDevice = null;
+            bool hardwareDecoding = false;
 
             try
             {
@@ -497,29 +674,65 @@ public sealed unsafe class VideoDecoderService : IDisposable
                     throw new InvalidOperationException($"Не найден декодер для кодека {codecParameters->codec_id}.");
                 }
 
-                codecContext = ffmpeg.avcodec_alloc_context3(decoder);
+                // Prefer the D3D11VA hardware decoder when the codec advertises support.
+                // Any failure (device creation, unsupported profile, open error) silently
+                // falls back to the multithreaded CPU decoder below and, later, at runtime.
+                if (DecoderSupportsD3D11(decoder))
+                {
+                    result = ffmpeg.av_hwdevice_ctx_create(
+                        &hwDevice,
+                        AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA,
+                        null,
+                        null,
+                        0);
+
+                    if (result >= 0 && hwDevice is not null)
+                    {
+                        AVCodecContext* hwContext = AllocateCodecContext(stream, decoder);
+                        if (hwContext is not null)
+                        {
+                            hwContext->hw_device_ctx = ffmpeg.av_buffer_ref(hwDevice);
+                            hwContext->get_format = D3D11GetFormat;
+                            hwContext->thread_count = 1;
+
+                            int openResult = ffmpeg.avcodec_open2(hwContext, decoder, null);
+                            if (openResult >= 0 && hwContext->hw_device_ctx is not null)
+                            {
+                                codecContext = hwContext;
+                                hardwareDecoding = true;
+                            }
+                            else
+                            {
+                                ffmpeg.avcodec_free_context(&hwContext);
+                            }
+                        }
+                    }
+
+                    if (!hardwareDecoding)
+                    {
+                        var failedDevice = hwDevice;
+                        hwDevice = null;
+                        if (failedDevice is not null)
+                        {
+                            ffmpeg.av_buffer_unref(&failedDevice);
+                        }
+                    }
+                }
+
                 if (codecContext is null)
                 {
-                    throw new InvalidOperationException("Не удалось создать контекст декодера.");
-                }
-
-                result = ffmpeg.avcodec_parameters_to_context(codecContext, codecParameters);
-                if (result < 0)
-                {
-                    throw new InvalidOperationException($"Не удалось настроить декодер (код {result}).");
-                }
-
-                codecContext->pkt_timebase = stream->time_base;
-
-                result = ffmpeg.avcodec_open2(codecContext, decoder, null);
-                if (result < 0)
-                {
-                    throw new InvalidOperationException($"Не удалось открыть декодер (код {result}).");
+                    codecContext = CreateSoftwareCodecContext(stream, decoder);
+                    if (codecContext is null)
+                    {
+                        throw new InvalidOperationException("Не удалось открыть декодер (программный режим).");
+                    }
                 }
 
                 var context = new VideoFileContext(
                     formatContext,
                     codecContext,
+                    hwDevice,
+                    hardwareDecoding,
                     streamIndex,
                     stream->time_base,
                     stream->start_time);
@@ -527,6 +740,7 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 // Ownership has been transferred to the context.
                 formatContext = null;
                 codecContext = null;
+                hwDevice = null;
                 return context;
             }
             catch
@@ -534,6 +748,13 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 if (codecContext is not null)
                 {
                     ffmpeg.avcodec_free_context(&codecContext);
+                }
+
+                if (hwDevice is not null)
+                {
+                    var device = hwDevice;
+                    hwDevice = null;
+                    ffmpeg.av_buffer_unref(&device);
                 }
 
                 if (formatContext is not null)
@@ -545,10 +766,38 @@ public sealed unsafe class VideoDecoderService : IDisposable
             }
         }
 
-        public SKBitmap? GetFrame(TimeSpan time)
+        public SKBitmap? GetFrame(TimeSpan time, int maxWidth, int maxHeight, bool highQuality)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
+            var result = GetFrameInternal(time, maxWidth, maxHeight, highQuality);
+            if (result is not null || !_hardwareDecoding || _disposed)
+            {
+                return result;
+            }
+
+            // The hardware decoder failed for this stream/codec: reopen the same file
+            // with the multithreaded CPU decoder and retry the request once.
+            if (!SwitchToSoftwareDecoder())
+            {
+                return null;
+            }
+
+            LastError = null;
+            long targetPts = TimeToTimestamp(time);
+            if (!Seek(targetPts))
+            {
+                return null;
+            }
+
+            return GetFrameInternal(time, maxWidth, maxHeight, highQuality);
+        }
+
+        private SKBitmap? GetFrameInternal(TimeSpan time, int maxWidth, int maxHeight, bool highQuality)
+        {
+            _requestedMaxWidth = maxWidth;
+            _requestedMaxHeight = maxHeight;
+            _requestedHighQuality = highQuality;
             LastError = null;
             long targetPts = TimeToTimestamp(time);
 
@@ -588,11 +837,6 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 return ConvertFrame(_displayFrame);
             }
 
-            if (_hasDisplayFrame && targetPts == _displayPts)
-            {
-                return ConvertFrame(_displayFrame);
-            }
-
             var decoded = DecodeUntil(targetPts);
             if (decoded is not null)
             {
@@ -609,6 +853,50 @@ public sealed unsafe class VideoDecoderService : IDisposable
             }
 
             return _hasDisplayFrame ? ConvertFrame(_displayFrame) : null;
+        }
+
+        private bool SwitchToSoftwareDecoder()
+        {
+            ResetFrameState();
+
+            var oldCodecContext = _codecContext;
+            if (oldCodecContext is not null)
+            {
+                ffmpeg.avcodec_free_context(&oldCodecContext);
+                _codecContext = null;
+            }
+
+            var device = _hwDeviceContext;
+            _hwDeviceContext = null;
+            if (device is not null)
+            {
+                ffmpeg.av_buffer_unref(&device);
+            }
+
+            _hardwareDecoding = false;
+
+            if (_formatContext is null ||
+                _videoStreamIndex < 0 ||
+                (uint)_videoStreamIndex >= _formatContext->nb_streams)
+            {
+                return false;
+            }
+
+            AVStream* stream = _formatContext->streams[_videoStreamIndex];
+            AVCodec* decoder = ffmpeg.avcodec_find_decoder(stream->codecpar->codec_id);
+            if (decoder is null)
+            {
+                return false;
+            }
+
+            AVCodecContext* softwareContext = CreateSoftwareCodecContext(stream, decoder);
+            if (softwareContext is null)
+            {
+                return false;
+            }
+
+            _codecContext = softwareContext;
+            return true;
         }
 
         private SKBitmap? DecodeUntil(long targetPts)
@@ -784,55 +1072,117 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 return null;
             }
 
-            int width = frame->width;
-            int height = frame->height;
-            var sourceFormat = (AVPixelFormat)frame->format;
-
-            if (!EnsureSwsContext(width, height, sourceFormat))
+            bool transferredToCpu = false;
+            AVFrame* sourceFrame = frame;
+            if ((AVPixelFormat)frame->format == AVPixelFormat.AV_PIX_FMT_D3D11)
             {
-                return null;
-            }
-
-            var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
-            var bitmap = new SKBitmap(info);
-
-            try
-            {
-                byte* destination = (byte*)bitmap.GetPixels();
-                byte*[] destinationData = { destination, null, null, null };
-                int[] destinationStride = { info.RowBytes, 0, 0, 0 };
-
-                int scaled = ffmpeg.sws_scale(
-                    _swsContext,
-                    frame->data,
-                    frame->linesize,
-                    0,
-                    height,
-                    destinationData,
-                    destinationStride);
-
-                if (scaled <= 0)
+                // Hardware frames live in GPU memory: download them into a reusable
+                // CPU frame (typically NV12) before swscale can convert them to BGRA.
+                ffmpeg.av_frame_unref(_cpuFrame);
+                int transferResult = ffmpeg.av_hwframe_transfer_data(_cpuFrame, frame, 0);
+                if (transferResult < 0)
                 {
-                    LastError = "Не удалось конвертировать кадр в BGRA.";
-                    bitmap.Dispose();
+                    LastError = $"Не удалось скопировать аппаратный кадр в память (код {transferResult}).";
                     return null;
                 }
 
-                return bitmap;
+                sourceFrame = _cpuFrame;
+                transferredToCpu = true;
             }
-            catch
+
+            try
             {
-                bitmap.Dispose();
-                throw;
+                int sourceWidth = sourceFrame->width;
+                int sourceHeight = sourceFrame->height;
+                var sourceFormat = (AVPixelFormat)sourceFrame->format;
+
+                double scale = 1.0;
+                if (_requestedMaxWidth > 0 || _requestedMaxHeight > 0)
+                {
+                    double scaleX = _requestedMaxWidth > 0
+                        ? _requestedMaxWidth / (double)sourceWidth
+                        : double.PositiveInfinity;
+                    double scaleY = _requestedMaxHeight > 0
+                        ? _requestedMaxHeight / (double)sourceHeight
+                        : double.PositiveInfinity;
+                    scale = Math.Min(scaleX, scaleY);
+                    if (!_requestedHighQuality)
+                    {
+                        // Preview decoding only downscales and never blurs small sources.
+                        scale = Math.Min(1.0, scale);
+                    }
+
+                    if (!double.IsFinite(scale) || scale <= 0.0)
+                    {
+                        scale = 1.0;
+                    }
+                }
+
+                int width = Math.Max(1, (int)Math.Round(sourceWidth * scale));
+                int height = Math.Max(1, (int)Math.Round(sourceHeight * scale));
+
+                if (!EnsureSwsContext(sourceWidth, sourceHeight, sourceFormat, width, height, _requestedHighQuality))
+                {
+                    return null;
+                }
+
+                var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+                var bitmap = new SKBitmap(info);
+
+                try
+                {
+                    byte* destination = (byte*)bitmap.GetPixels();
+                    byte*[] destinationData = { destination, null, null, null };
+                    int[] destinationStride = { info.RowBytes, 0, 0, 0 };
+
+                    int scaled = ffmpeg.sws_scale(
+                        _swsContext,
+                        sourceFrame->data,
+                        sourceFrame->linesize,
+                        0,
+                        sourceHeight,
+                        destinationData,
+                        destinationStride);
+
+                    if (scaled <= 0)
+                    {
+                        LastError = "Не удалось конвертировать кадр в BGRA.";
+                        bitmap.Dispose();
+                        return null;
+                    }
+
+                    return bitmap;
+                }
+                catch
+                {
+                    bitmap.Dispose();
+                    throw;
+                }
+            }
+            finally
+            {
+                if (transferredToCpu)
+                {
+                    ffmpeg.av_frame_unref(_cpuFrame);
+                }
             }
         }
 
-        private bool EnsureSwsContext(int width, int height, AVPixelFormat sourceFormat)
+        private bool EnsureSwsContext(
+            int sourceWidth,
+            int sourceHeight,
+            AVPixelFormat sourceFormat,
+            int dstWidth,
+            int dstHeight,
+            bool highQuality)
         {
             if (_swsContext is not null &&
-                _swsWidth == width &&
-                _swsHeight == height &&
-                _swsSourceFormat == sourceFormat)
+                _swsWidth == sourceWidth &&
+                _swsHeight == sourceHeight &&
+                _swsSourceFormat == sourceFormat &&
+                _swsDstWidth == dstWidth &&
+                _swsDstHeight == dstHeight &&
+                _swsHighQuality == highQuality)
             {
                 return true;
             }
@@ -843,14 +1193,15 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 _swsContext = null;
             }
 
+            var flags = highQuality ? SwsFlags.SWS_BICUBIC : SwsFlags.SWS_FAST_BILINEAR;
             _swsContext = ffmpeg.sws_getContext(
-                width,
-                height,
+                sourceWidth,
+                sourceHeight,
                 sourceFormat,
-                width,
-                height,
+                dstWidth,
+                dstHeight,
                 AVPixelFormat.AV_PIX_FMT_BGRA,
-                (int)SwsFlags.SWS_BILINEAR,
+                (int)flags,
                 null,
                 null,
                 null);
@@ -861,9 +1212,12 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 return false;
             }
 
-            _swsWidth = width;
-            _swsHeight = height;
+            _swsWidth = sourceWidth;
+            _swsHeight = sourceHeight;
             _swsSourceFormat = sourceFormat;
+            _swsDstWidth = dstWidth;
+            _swsDstHeight = dstHeight;
+            _swsHighQuality = highQuality;
             return true;
         }
 
@@ -927,10 +1281,24 @@ public sealed unsafe class VideoDecoderService : IDisposable
                 ffmpeg.av_frame_free(&nextFrame);
             }
 
+            var cpuFrame = _cpuFrame;
+            if (cpuFrame is not null)
+            {
+                ffmpeg.av_frame_free(&cpuFrame);
+            }
+
             var codecContext = _codecContext;
             if (codecContext is not null)
             {
                 ffmpeg.avcodec_free_context(&codecContext);
+                _codecContext = null;
+            }
+
+            var hwDevice = _hwDeviceContext;
+            if (hwDevice is not null)
+            {
+                ffmpeg.av_buffer_unref(&hwDevice);
+                _hwDeviceContext = null;
             }
 
             var formatContext = _formatContext;

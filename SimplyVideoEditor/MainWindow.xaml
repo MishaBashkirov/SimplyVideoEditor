@@ -534,6 +534,97 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- Compact dark drop-down used in the preview header. -->
+        <Style x:Key="PreviewQualityComboBox" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="#FFE8E8E8" />
+            <Setter Property="Background" Value="#FF101010" />
+            <Setter Property="BorderBrush" Value="#FF3A3A3A" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          Focusable="False"
+                                          ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="#FF101010"
+                                                BorderBrush="#FF3A3A3A"
+                                                BorderThickness="1"
+                                                CornerRadius="4">
+                                            <Path Data="M0,0 L3.5,3.5 L7,0"
+                                                  Stroke="#FF9A9A9A"
+                                                  StrokeThickness="1.4"
+                                                  HorizontalAlignment="Right"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,7,0" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+
+                            <ContentPresenter x:Name="ContentSite"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              Margin="7,0,22,0"
+                                              VerticalAlignment="Center"
+                                              IsHitTestVisible="False" />
+
+                            <Popup x:Name="PART_Popup"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   Placement="Bottom"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Slide">
+                                <Border Background="#FF1B1B1B"
+                                        BorderBrush="#FF3A3A3A"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                        Margin="0,2,0,0">
+                                    <ScrollViewer>
+                                        <ItemsPresenter />
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PreviewQualityComboBoxItem" TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="#FFE8E8E8" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Padding" Value="7,4" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="ItemBorder"
+                                Background="Transparent"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#FF2F6FD0" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#FF24364F" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid Margin="8">
@@ -990,7 +1081,26 @@
 
                     <DockPanel>
                         <TextBlock Text="Предпросмотр" FontSize="13" FontWeight="SemiBold"
+                                   DockPanel.Dock="Left"
                                    VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal"
+                                    DockPanel.Dock="Left"
+                                    VerticalAlignment="Center"
+                                    Margin="12,0,0,0">
+                            <TextBlock Text="Качество превью"
+                                       FontSize="10.5"
+                                       Foreground="{StaticResource MutedBrush}"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,6,0" />
+                            <ComboBox Style="{StaticResource PreviewQualityComboBox}"
+                                      ItemContainerStyle="{StaticResource PreviewQualityComboBoxItem}"
+                                      ItemsSource="{Binding PreviewQualityOptions}"
+                                      SelectedValuePath="Value"
+                                      SelectedValue="{Binding SelectedPreviewQuality, Mode=TwoWay}"
+                                      Width="188"
+                                      Focusable="False"
+                                      ToolTip="Разрешение интерактивного предпросмотра. Экспорт всегда использует полное выбранное разрешение." />
+                        </StackPanel>
                         <TextBlock Text="{Binding ProjectFormatDisplay}" FontSize="11"
                                    Foreground="{StaticResource MutedBrush}"
                                    HorizontalAlignment="Right" VerticalAlignment="Center" />
@@ -998,7 +1108,26 @@
 
                     <Border Grid.Row="1" Background="Black" CornerRadius="4"
                             BorderBrush="#FF262626" BorderThickness="1" Margin="0,7,0,0">
-                        <skia:SKElement x:Name="PreviewElement" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <skia:SKElement x:Name="PreviewElement" Grid.Column="0" />
+
+                            <Border Grid.Column="1"
+                                    Width="28"
+                                    Margin="6,0,0,0"
+                                    Background="#FF101010"
+                                    BorderBrush="#FF262626"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    ToolTip="Индикатор уровня громкости (L / R)">
+                                <controls:VuMeterControl LeftLevel="{Binding LeftPeak}"
+                                                         RightLevel="{Binding RightPeak}" />
+                            </Border>
+                        </Grid>
                     </Border>
 
                     <Grid Grid.Row="2" Margin="0,8,0,0">

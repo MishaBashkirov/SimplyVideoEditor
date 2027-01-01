@@ -47,12 +47,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private readonly VideoDecoderService _decoder;
     private readonly FrameCompositorService _compositor;
+    private readonly PreviewRenderService _previewRenderer;
     private readonly AudioPlaybackService _audio;
     private readonly ThumbnailService _thumbnails;
+    private readonly AudioWaveformService _waveforms;
     private readonly ProjectStorageService _storage;
     private readonly DispatcherTimer _playbackTimer;
     private readonly DispatcherTimer _statusTimer;
+    private readonly DispatcherTimer _vuTimer;
     private readonly Stopwatch _playbackClock = new();
+    private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
     private TimeSpan _lastTickTime;
     private bool _updatingFromPlaybackTick;
     private bool _isScrubbing;
@@ -62,6 +66,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>Raised whenever the preview frame should be repainted.</summary>
     public event EventHandler? PreviewInvalidated;
+
+    /// <summary>Background preview renderer; the view blits its ready frame.</summary>
+    public PreviewRenderService PreviewRenderer => _previewRenderer;
+
+    /// <summary>Current left-channel peak level for the stereo VU meter (0.0..1.0).</summary>
+    [ObservableProperty]
+    private double _leftPeak;
+
+    /// <summary>Current right-channel peak level for the stereo VU meter (0.0..1.0).</summary>
+    [ObservableProperty]
+    private double _rightPeak;
 
     /// <summary>Project currently opened in the editor.</summary>
     public EditorProject Project { get; }
@@ -139,17 +154,35 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private CancellationTokenSource? _exportCancellation;
 
+    /// <summary>Preview resolution cap. Export always renders at the full output resolution.</summary>
+    [ObservableProperty]
+    private PreviewQuality _selectedPreviewQuality = PreviewQuality.Balanced720;
+
+    /// <summary>Options displayed in the preview quality drop-down.</summary>
+    public IReadOnlyList<PreviewQualityOption> PreviewQualityOptions { get; } = new PreviewQualityOption[]
+    {
+        new("540p (Макс. скорость)", PreviewQuality.MaxSpeed540),
+        new("720p (Сбалансированное)", PreviewQuality.Balanced720),
+        new("1080p (Полное)", PreviewQuality.Full1080)
+    };
+
     /// <summary>Background thumbnail cache used by the timeline control.</summary>
     public ThumbnailService Thumbnails => _thumbnails;
+
+    /// <summary>Background audio peak cache used to draw waveforms on audio clips.</summary>
+    public AudioWaveformService Waveforms => _waveforms;
 
     public MainViewModel()
     {
         Project = new EditorProject();
         _decoder = new VideoDecoderService();
         _compositor = new FrameCompositorService(_decoder);
+        _previewRenderer = new PreviewRenderService(_compositor);
         _audio = new AudioPlaybackService();
         _thumbnails = new ThumbnailService();
         _thumbnails.ThumbnailsUpdated += OnThumbnailsUpdated;
+        _waveforms = new AudioWaveformService();
+        _waveforms.WaveformsUpdated += OnWaveformsUpdated;
         _storage = new ProjectStorageService();
 
         _playbackTimer = new DispatcherTimer(DispatcherPriority.Render)
@@ -163,6 +196,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
             Interval = TimeSpan.FromSeconds(4.0)
         };
         _statusTimer.Tick += OnStatusTimerTick;
+
+        _vuTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(33)
+        };
+        _vuTimer.Tick += OnVuMeterTick;
+        _vuTimer.Start();
 
         Project.Tracks.CollectionChanged += OnTracksChanged;
         foreach (var track in Project.Tracks)
@@ -670,6 +710,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
         InvalidatePreview();
     }
 
+    private void OnWaveformsUpdated(object? sender, EventArgs e)
+    {
+        // Peaks arrive on a background thread; the listeners marshal to the UI thread.
+        InvalidatePreview();
+    }
+
+    partial void OnSelectedPreviewQualityChanged(PreviewQuality value)
+    {
+        InvalidatePreview();
+    }
+
     partial void OnSelectedClipChanged(TimelineClip? value)
     {
         if (value is not null)
@@ -768,11 +819,42 @@ public partial class MainViewModel : ObservableObject, IDisposable
         InvalidatePreview();
     }
 
-    /// <summary>Renders the current preview frame into the supplied canvas.</summary>
-    public void RenderPreview(SKCanvas canvas)
+    /// <summary>
+    /// Requests an asynchronous preview render of the current project state. Must be
+    /// called on the UI thread because it snapshots the project before queueing; the
+    /// renderer coalesces requests and decodes/composites on its background worker.
+    /// </summary>
+    public void RequestPreviewRender()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        _compositor.DrawFrame(canvas, Project, CurrentTime);
+        if (_disposed)
+        {
+            return;
+        }
+
+        var (width, height) = GetPreviewDecodeSize();
+        var snapshot = VideoExportService.SnapshotProject(Project);
+        _previewRenderer.RequestRender(snapshot, CurrentTime, width, height);
+    }
+
+    /// <summary>
+    /// Maximum frame dimensions decoded for the interactive preview. The preview only
+    /// downscales relative to the project; export ignores this and uses the output size.
+    /// </summary>
+    public (int Width, int Height) GetPreviewDecodeSize()
+    {
+        int projectWidth = Math.Max(1, Project.Width);
+        int projectHeight = Math.Max(1, Project.Height);
+
+        double scale = SelectedPreviewQuality switch
+        {
+            PreviewQuality.MaxSpeed540 => Math.Min(1.0, 540.0 / projectHeight),
+            PreviewQuality.Balanced720 => Math.Min(1.0, 720.0 / projectHeight),
+            _ => 1.0
+        };
+
+        return (
+            Math.Max(1, (int)Math.Round(projectWidth * scale)),
+            Math.Max(1, (int)Math.Round(projectHeight * scale)));
     }
 
     /// <summary>
@@ -795,7 +877,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
             localTime = TimeSpan.Zero;
         }
 
-        using var frame = _decoder.GetFrameAtTime(clip.FilePath, clip.SourceOffset + localTime);
+        var (previewWidth, previewHeight) = GetPreviewDecodeSize();
+        using var frame = _decoder.GetFrameAtTime(
+            clip.FilePath,
+            clip.SourceOffset + localTime,
+            previewWidth,
+            previewHeight,
+            highQuality: false);
         if (frame is null || frame.Width <= 0 || frame.Height <= 0)
         {
             return false;
@@ -3119,7 +3207,25 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private void InvalidatePreview()
     {
+        // Background services (thumbnails, waveforms) only refresh the timeline repaint:
+        // never snapshot the project or touch a DispatcherObject from an off-UI thread.
+        if (!_disposed && Environment.CurrentManagedThreadId == _uiThreadId)
+        {
+            RequestPreviewRender();
+        }
+
         PreviewInvalidated?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnVuMeterTick(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        LeftPeak = _audio.LeftPeak;
+        RightPeak = _audio.RightPeak;
     }
 
     private static TimeSpan Clamp(TimeSpan value, TimeSpan minimum, TimeSpan maximum)
@@ -3180,15 +3286,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _statusTimer.Stop();
         _statusTimer.Tick -= OnStatusTimerTick;
 
+        _vuTimer.Stop();
+        _vuTimer.Tick -= OnVuMeterTick;
+
         Project.Tracks.CollectionChanged -= OnTracksChanged;
         foreach (var track in Project.Tracks)
         {
             UnsubscribeTrack(track);
         }
 
+        _waveforms.WaveformsUpdated -= OnWaveformsUpdated;
+        _waveforms.Dispose();
         _thumbnails.ThumbnailsUpdated -= OnThumbnailsUpdated;
         _thumbnails.Dispose();
         _audio.Dispose();
+
+        // Join the preview worker before the shared compositor/decoder are disposed.
+        _previewRenderer.Dispose();
         _compositor.Dispose();
         _decoder.Dispose();
     }

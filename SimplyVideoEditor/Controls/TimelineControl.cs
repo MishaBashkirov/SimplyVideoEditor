@@ -70,6 +70,9 @@ public sealed class TimelineControl : FrameworkElement
     private static readonly Brush PlayheadFillBrush = MakeBrush(0xEB, 0x3B, 0x36);
     private static readonly Brush DropHighlightBrush = MakeBrush(0x2A, 0x55, 0x88);
     private static readonly Brush ClipLabelPlateBrush = MakeBrush(0xAA, 0x00, 0x00, 0x00);
+    private static readonly Brush WaveformBrush = MakeBrush(0xD8, 0xE6, 0xFF, 0xEE);
+    private static readonly Pen WaveformCenterPen =
+        MakePen(Color.FromArgb(0x66, 0xE6, 0xFF, 0xEE), 1.0);
     private static readonly Brush FadeInOverlayBrush =
         MakeGradientBrush(Color.FromArgb(140, 0, 0, 0), Colors.Transparent);
     private static readonly Brush FadeOutOverlayBrush =
@@ -748,6 +751,11 @@ public sealed class TimelineControl : FrameworkElement
             DrawThumbnails(dc, rect, clip);
         }
 
+        if (clip is AudioClip audioClip)
+        {
+            DrawWaveform(dc, rect, audioClip);
+        }
+
         double fadeInWidth = Math.Min(rect.Width, clip.FadeInDuration.TotalSeconds * PixelsPerSecond);
         if (fadeInWidth > 0.5)
         {
@@ -841,6 +849,129 @@ public sealed class TimelineControl : FrameworkElement
             dc.DrawImage(frame.Image, destination);
         }
 
+        dc.Pop();
+    }
+
+    /// <summary>
+    /// Draws a mirrored waveform inside an audio clip, mapped through the clip's
+    /// SourceOffset, trimmed duration, volume and fade-in/fade-out envelope.
+    /// Peaks are cached asynchronously; until ready the clip keeps its plain colour.
+    /// </summary>
+    private void DrawWaveform(DrawingContext dc, Rect rect, AudioClip clip)
+    {
+        if (_subscribedViewModel is null || rect.Width <= 0.0 || rect.Height <= 0.0)
+        {
+            return;
+        }
+
+        var peaks = _subscribedViewModel.Waveforms.GetPeaks(clip.FilePath);
+        if (peaks is null || peaks.Length == 0)
+        {
+            return;
+        }
+
+        double clipStartX = Math.Max(rect.Left, HeaderWidth);
+        double clipEndX = Math.Min(rect.Right, ActualWidth);
+        if (clipEndX - clipStartX < 1.0)
+        {
+            return;
+        }
+
+        double durationSeconds = Math.Max(0.0001, clip.Duration.TotalSeconds);
+        double sourceOffsetSeconds = clip.SourceOffset.TotalSeconds;
+        double fadeInSeconds = Math.Max(0.0, clip.FadeInDuration.TotalSeconds);
+        double fadeOutSeconds = Math.Max(0.0, clip.FadeOutDuration.TotalSeconds);
+        double volume = Math.Clamp(clip.Volume, 0.0, 1.0);
+        double peaksPerSecond = AudioWaveformService.PeaksPerSecond;
+
+        double startX = Math.Floor(clipStartX);
+        double endX = Math.Ceiling(clipEndX);
+        int columnCount = (int)Math.Max(0.0, endX - startX);
+        if (columnCount <= 0)
+        {
+            return;
+        }
+
+        double centerY = rect.Top + rect.Height / 2.0;
+        double maxHalfHeight = Math.Max(1.0, rect.Height / 2.0 - 3.0);
+        var halves = new double[columnCount];
+
+        for (int i = 0; i < columnCount; i++)
+        {
+            double localLeft = startX + i - rect.Left;
+            double tStart = Math.Clamp(localLeft / rect.Width, 0.0, 1.0);
+            double tEnd = Math.Clamp((localLeft + 1.0) / rect.Width, 0.0, 1.0);
+            double sourceStart = sourceOffsetSeconds + tStart * durationSeconds;
+            double sourceEnd = sourceOffsetSeconds + tEnd * durationSeconds;
+
+            int firstPeak = (int)Math.Floor(sourceStart * peaksPerSecond);
+            int lastPeak = (int)Math.Floor(sourceEnd * peaksPerSecond);
+            if (lastPeak < firstPeak)
+            {
+                lastPeak = firstPeak;
+            }
+
+            if (firstPeak < 0)
+            {
+                firstPeak = 0;
+            }
+
+            if (lastPeak >= peaks.Length)
+            {
+                lastPeak = peaks.Length - 1;
+            }
+
+            float peak = 0f;
+            if (firstPeak <= lastPeak && firstPeak < peaks.Length)
+            {
+                for (int p = firstPeak; p <= lastPeak; p++)
+                {
+                    float value = peaks[p];
+                    if (value > peak)
+                    {
+                        peak = value;
+                    }
+                }
+            }
+
+            double localMid = Math.Clamp((tStart + tEnd) * 0.5, 0.0, 1.0) * durationSeconds;
+            double gain = volume;
+            if (fadeInSeconds > 0.0 && localMid < fadeInSeconds)
+            {
+                gain *= Math.Clamp(localMid / fadeInSeconds, 0.0, 1.0);
+            }
+
+            double timeToEnd = durationSeconds - localMid;
+            if (fadeOutSeconds > 0.0 && timeToEnd < fadeOutSeconds)
+            {
+                gain *= Math.Clamp(timeToEnd / fadeOutSeconds, 0.0, 1.0);
+            }
+
+            halves[i] = Math.Clamp(peak * gain, 0.0, 1.0) * maxHalfHeight;
+        }
+
+        var geometry = new StreamGeometry();
+        using (var context = geometry.Open())
+        {
+            context.BeginFigure(new Point(startX, centerY - halves[0]), true, true);
+            for (int i = 1; i < columnCount; i++)
+            {
+                context.LineTo(new Point(startX + i, centerY - halves[i]), true, false);
+            }
+
+            for (int i = columnCount - 1; i >= 0; i--)
+            {
+                context.LineTo(new Point(startX + i, centerY + halves[i]), true, false);
+            }
+        }
+
+        geometry.Freeze();
+
+        var clipGeometry = new RectangleGeometry(rect, 4.0, 4.0);
+        clipGeometry.Freeze();
+        dc.PushClip(clipGeometry);
+        dc.DrawLine(WaveformCenterPen, new Point(rect.Left, centerY), new Point(rect.Right, centerY));
+        dc.DrawGeometry(WaveformBrush, null, geometry);
         dc.Pop();
     }
 

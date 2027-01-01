@@ -40,7 +40,11 @@ public static class VideoExportService
             cancellationToken);
     }
 
-    private static EditorProject SnapshotProject(EditorProject source)
+    /// <summary>
+    /// Creates a detached copy of the project so background threads (export, preview
+    /// rendering) can enumerate tracks and clips without racing UI-thread edits.
+    /// </summary>
+    internal static EditorProject SnapshotProject(EditorProject source)
     {
         var copy = new EditorProject
         {
@@ -189,7 +193,7 @@ public static class VideoExportService
                     cancellationToken.ThrowIfCancellationRequested();
 
                     var time = TimeSpan.FromSeconds(frameIndex / fps);
-                    using var source = compositor.RenderFrame(project, time);
+                    using var source = compositor.RenderFrame(project, time, width, height);
 
                     if (source.Width == width && source.Height == height)
                     {

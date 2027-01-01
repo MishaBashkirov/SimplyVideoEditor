@@ -36,14 +36,29 @@ public sealed class FrameCompositorService : IDisposable
     public SKBitmap RenderFrame(EditorProject project, TimeSpan currentTime)
     {
         ArgumentNullException.ThrowIfNull(project);
+        return RenderFrame(
+            project,
+            currentTime,
+            Math.Max(1, project.Width),
+            Math.Max(1, project.Height));
+    }
+
+    /// <summary>
+    /// Renders the project at <paramref name="currentTime"/> into a bitmap of the requested
+    /// output size. The project is fitted uniformly (letterboxed) so export always renders
+    /// at the chosen output resolution independently of the preview quality setting.
+    /// The caller owns the returned bitmap and must dispose it.
+    /// </summary>
+    public SKBitmap RenderFrame(EditorProject project, TimeSpan currentTime, int outputWidth, int outputHeight)
+    {
+        ArgumentNullException.ThrowIfNull(project);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        int width = Math.Max(1, project.Width);
-        int height = Math.Max(1, project.Height);
+        int width = Math.Max(1, outputWidth);
+        int height = Math.Max(1, outputHeight);
 
-        // The composition surface is always created in physical project pixels
-        // (1920x1080 by default). No WPF/DirectX DPI matrix is applied here, so the
-        // frame size never depends on the screen scale factor (100/125/150%).
+        // The composition surface is always created in physical output pixels, so no
+        // WPF/DirectX DPI matrix can influence the rendered frame size.
         var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
         var bitmap = new SKBitmap(info);
 
@@ -51,7 +66,7 @@ public sealed class FrameCompositorService : IDisposable
         {
             using var canvas = new SKCanvas(bitmap);
             canvas.Clear(SKColors.Black);
-            DrawFrame(canvas, project, currentTime);
+            DrawFrameToTarget(canvas, project, currentTime, width, height);
             return bitmap;
         }
         catch
@@ -61,7 +76,7 @@ public sealed class FrameCompositorService : IDisposable
         }
     }
 
-    /// <summary>Draws the project frame onto an existing canvas (for example an SKElement paint surface).</summary>
+    /// <summary>Draws the project frame onto an existing project-coordinate canvas.</summary>
     public void DrawFrame(SKCanvas canvas, EditorProject project, TimeSpan currentTime)
     {
         ArgumentNullException.ThrowIfNull(canvas);
@@ -70,6 +85,131 @@ public sealed class FrameCompositorService : IDisposable
 
         int width = Math.Max(1, project.Width);
         int height = Math.Max(1, project.Height);
+
+        // The composition surface is always created in physical project pixels
+        // (1920x1080 by default). No WPF/DirectX DPI matrix is applied here, so the
+        // frame size never depends on the screen scale factor (100/125/150%).
+        DrawComposition(canvas, project, currentTime, width, height, width, height, highQuality: true);
+    }
+
+    /// <summary>
+    /// Draws the preview frame in project coordinates while decoding source frames only
+    /// at the requested preview size with fast bilinear scaling.
+    /// </summary>
+    public void DrawPreviewFrame(
+        SKCanvas canvas,
+        EditorProject project,
+        TimeSpan currentTime,
+        int frameWidth,
+        int frameHeight)
+    {
+        ArgumentNullException.ThrowIfNull(canvas);
+        ArgumentNullException.ThrowIfNull(project);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        int width = Math.Max(1, project.Width);
+        int height = Math.Max(1, project.Height);
+        int decodeWidth = Math.Max(1, frameWidth);
+        int decodeHeight = Math.Max(1, frameHeight);
+
+        DrawComposition(
+            canvas,
+            project,
+            currentTime,
+            width,
+            height,
+            decodeWidth,
+            decodeHeight,
+            highQuality: false);
+    }
+
+    /// <summary>
+    /// Renders the preview frame into a bitmap of the requested preview size with fast
+    /// bilinear scaling. This method is safe to call from a background render thread as
+    /// long as the supplied project snapshot is not mutated concurrently.
+    /// The caller owns the returned bitmap and must dispose it.
+    /// </summary>
+    public SKBitmap RenderPreviewFrame(
+        EditorProject project,
+        TimeSpan currentTime,
+        int previewWidth,
+        int previewHeight)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        int width = Math.Max(1, previewWidth);
+        int height = Math.Max(1, previewHeight);
+
+        var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        var bitmap = new SKBitmap(info);
+
+        try
+        {
+            using var canvas = new SKCanvas(bitmap);
+            canvas.Clear(SKColors.Black);
+            DrawFrameToTarget(canvas, project, currentTime, width, height, highQuality: false);
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
+    }
+
+    private void DrawFrameToTarget(
+        SKCanvas canvas,
+        EditorProject project,
+        TimeSpan currentTime,
+        int targetWidth,
+        int targetHeight,
+        bool highQuality = true)
+    {
+        int projectWidth = Math.Max(1, project.Width);
+        int projectHeight = Math.Max(1, project.Height);
+
+        float scale = Math.Min(targetWidth / (float)projectWidth, targetHeight / (float)projectHeight);
+        float drawWidth = projectWidth * scale;
+        float drawHeight = projectHeight * scale;
+        float offsetX = (targetWidth - drawWidth) / 2f;
+        float offsetY = (targetHeight - drawHeight) / 2f;
+
+        int decodeWidth = Math.Max(1, (int)Math.Round(projectWidth * scale));
+        int decodeHeight = Math.Max(1, (int)Math.Round(projectHeight * scale));
+
+        canvas.Save();
+        try
+        {
+            canvas.Translate(offsetX, offsetY);
+            canvas.Scale(scale);
+            canvas.ClipRect(new SKRect(0, 0, projectWidth, projectHeight));
+            DrawComposition(
+                canvas,
+                project,
+                currentTime,
+                projectWidth,
+                projectHeight,
+                decodeWidth,
+                decodeHeight,
+                highQuality);
+        }
+        finally
+        {
+            canvas.Restore();
+        }
+    }
+
+    private void DrawComposition(
+        SKCanvas canvas,
+        EditorProject project,
+        TimeSpan currentTime,
+        int width,
+        int height,
+        int decodeWidth,
+        int decodeHeight,
+        bool highQuality)
+    {
         var textClips = new List<(TextClip Clip, double Alpha)>();
 
         // Bottom layer first, top layer last.
@@ -99,7 +239,16 @@ public sealed class FrameCompositorService : IDisposable
                     continue;
                 }
 
-                DrawVisualClip(canvas, clip, currentTime, alpha, width, height);
+                DrawVisualClip(
+                    canvas,
+                    clip,
+                    currentTime,
+                    alpha,
+                    width,
+                    height,
+                    decodeWidth,
+                    decodeHeight,
+                    highQuality);
             }
         }
 
@@ -147,7 +296,10 @@ public sealed class FrameCompositorService : IDisposable
         TimeSpan currentTime,
         double alpha,
         int projectWidth,
-        int projectHeight)
+        int projectHeight,
+        int decodeWidth,
+        int decodeHeight,
+        bool highQuality)
     {
         if (string.IsNullOrWhiteSpace(clip.FilePath))
         {
@@ -156,12 +308,6 @@ public sealed class FrameCompositorService : IDisposable
 
         var localTime = currentTime - clip.StartTime;
         var sourceTime = clip.SourceOffset + localTime;
-
-        using var frame = _decoder.GetFrameAtTime(clip.FilePath, sourceTime);
-        if (frame is null || frame.Width <= 0 || frame.Height <= 0)
-        {
-            return;
-        }
 
         double scaleX = 1.0;
         double scaleY = 1.0;
@@ -174,6 +320,36 @@ public sealed class FrameCompositorService : IDisposable
             scaleY = visual.ScaleY;
             offsetX = visual.OffsetX;
             offsetY = visual.OffsetY;
+        }
+
+        int maxWidth = decodeWidth;
+        int maxHeight = decodeHeight;
+        if (highQuality)
+        {
+            // Account for picture-in-picture scaling so export keeps full source detail
+            // even when a clip is enlarged relative to the project frame.
+            double renderScale = Math.Min(
+                decodeWidth / (double)Math.Max(1, projectWidth),
+                decodeHeight / (double)Math.Max(1, projectHeight));
+            double clipScale = Math.Clamp(
+                Math.Max(
+                    double.IsFinite(scaleX) ? scaleX : 1.0,
+                    double.IsFinite(scaleY) ? scaleY : 1.0),
+                VideoClip.MinScale,
+                VideoClip.MaxScale);
+            maxWidth = Math.Max(1, (int)Math.Ceiling(projectWidth * renderScale * clipScale));
+            maxHeight = Math.Max(1, (int)Math.Ceiling(projectHeight * renderScale * clipScale));
+        }
+
+        using var frame = _decoder.GetFrameAtTime(
+            clip.FilePath,
+            sourceTime,
+            maxWidth,
+            maxHeight,
+            highQuality);
+        if (frame is null || frame.Width <= 0 || frame.Height <= 0)
+        {
+            return;
         }
 
         var destination = CalculateTransformRect(

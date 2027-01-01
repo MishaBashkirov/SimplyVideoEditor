@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using NAudio.MediaFoundation;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using SimplyVideoEditor.Models;
@@ -27,8 +26,22 @@ public sealed class AudioPlaybackService : IDisposable
     private WaveOut? _output;
     private bool _disposed;
 
+    /// <summary>Time in seconds for a peak level to decay linearly from 1.0 to 0.0.</summary>
+    private const double PeakDecaySeconds = 0.45;
+
+    private readonly object _peakSync = new();
+    private double _leftPeak;
+    private double _rightPeak;
+    private long _peakTimestamp = Stopwatch.GetTimestamp();
+
     /// <summary>Human readable description of the last audio error, or null after success.</summary>
     public string? LastError { get; private set; }
+
+    /// <summary>Current left-channel peak level normalized to 0.0..1.0, decaying smoothly.</summary>
+    public double LeftPeak => GetDecayedPeak(left: true);
+
+    /// <summary>Current right-channel peak level normalized to 0.0..1.0, decaying smoothly.</summary>
+    public double RightPeak => GetDecayedPeak(left: false);
 
     /// <summary>True while the output device is actually playing samples.</summary>
     public bool IsPlaying => _output is not null && _output.PlaybackState == PlaybackState.Playing;
@@ -63,6 +76,8 @@ public sealed class AudioPlaybackService : IDisposable
                 mixer.AddMixerInput(input);
             }
 
+            var meter = new PeakMeterSampleProvider(mixer, RecordPeaks);
+
             // 60 ms total latency (3 x 20 ms buffers) keeps the sound glued to the video.
             var output = new WaveOut
             {
@@ -70,7 +85,7 @@ public sealed class AudioPlaybackService : IDisposable
                 NumberOfBuffers = 3
             };
 
-            output.Init(mixer.ToWaveProvider());
+            output.Init(meter.ToWaveProvider());
             output.Play();
 
             _output = output;
@@ -104,6 +119,81 @@ public sealed class AudioPlaybackService : IDisposable
         }
 
         output.Dispose();
+    }
+
+    private void RecordPeaks(float left, float right)
+    {
+        long now = Stopwatch.GetTimestamp();
+        lock (_peakSync)
+        {
+            double elapsedSeconds = Math.Max(0.0, (now - _peakTimestamp) / (double)Stopwatch.Frequency);
+            double decayedLeft = Math.Max(0.0, _leftPeak - elapsedSeconds / PeakDecaySeconds);
+            double decayedRight = Math.Max(0.0, _rightPeak - elapsedSeconds / PeakDecaySeconds);
+
+            // Instant attack for louder samples, smooth linear release for quieter ones.
+            _leftPeak = Math.Clamp(Math.Max(decayedLeft, left), 0.0, 1.0);
+            _rightPeak = Math.Clamp(Math.Max(decayedRight, right), 0.0, 1.0);
+            _peakTimestamp = now;
+        }
+    }
+
+    private double GetDecayedPeak(bool left)
+    {
+        lock (_peakSync)
+        {
+            double peak = left ? _leftPeak : _rightPeak;
+            double elapsedSeconds = Math.Max(0.0, (Stopwatch.GetTimestamp() - _peakTimestamp) / (double)Stopwatch.Frequency);
+            return Math.Clamp(peak - elapsedSeconds / PeakDecaySeconds, 0.0, 1.0);
+        }
+    }
+
+    /// <summary>
+    /// Forwards stereo float samples unchanged while measuring the absolute peak of each
+    /// channel per block and reporting it to the playback service's VU meter.
+    /// </summary>
+    private sealed class PeakMeterSampleProvider : ISampleProvider
+    {
+        private readonly ISampleProvider _source;
+        private readonly Action<float, float> _report;
+
+        public PeakMeterSampleProvider(ISampleProvider source, Action<float, float> report)
+        {
+            _source = source ?? throw new ArgumentNullException(nameof(source));
+            _report = report ?? throw new ArgumentNullException(nameof(report));
+            WaveFormat = source.WaveFormat;
+        }
+
+        public WaveFormat WaveFormat { get; }
+
+        public int Read(Span<float> buffer)
+        {
+            int read = _source.Read(buffer);
+            if (read <= 0)
+            {
+                _report(0f, 0f);
+                return read;
+            }
+
+            float leftPeak = 0f;
+            float rightPeak = 0f;
+            for (int i = 0; i + 1 < read; i += Channels)
+            {
+                float left = Math.Abs(buffer[i]);
+                float right = Math.Abs(buffer[i + 1]);
+                if (left > leftPeak)
+                {
+                    leftPeak = left;
+                }
+
+                if (right > rightPeak)
+                {
+                    rightPeak = right;
+                }
+            }
+
+            _report(Math.Min(1f, leftPeak), Math.Min(1f, rightPeak));
+            return read;
+        }
     }
 
     private List<ISampleProvider> BuildInputs(EditorProject project, TimeSpan position)
@@ -290,21 +380,9 @@ public sealed class AudioPlaybackService : IDisposable
             return null;
         }
 
-        // Windows Media Foundation is fast and handles MP3/WAV/MP4/M4A, but it has no
-        // built-in AVI splitter, so FFmpeg is used as a fallback for such containers.
-        try
-        {
-            var samples = DecodeWithMediaFoundation(fullPath);
-            if (samples is { Length: > 0 })
-            {
-                return samples;
-            }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"AudioPlaybackService (MediaFoundation): {ex.Message}");
-        }
-
+        // All audio is decoded by native FFmpeg (libavcodec + libswresample) into
+        // 44.1 kHz stereo float PCM, so NVIDIA App AAC/48 kHz recordings, containers
+        // with several audio streams and regular audio files all play reliably.
         try
         {
             var samples = FfmpegAudioDecoder.DecodeToStereoFloat(fullPath, SampleRate, MaxDecodedSeconds);
@@ -323,54 +401,6 @@ public sealed class AudioPlaybackService : IDisposable
         }
 
         return null;
-    }
-
-    private static float[]? DecodeWithMediaFoundation(string fullPath)
-    {
-        MediaFoundationApi.Startup();
-
-        using var reader = new MediaFoundationReader(fullPath);
-        ISampleProvider provider = reader.ToSampleProvider();
-
-        if (provider.WaveFormat.Channels != Channels)
-        {
-            provider = new StereoAdapterSampleProvider(provider);
-        }
-
-        if (provider.WaveFormat.SampleRate != SampleRate)
-        {
-            provider = new WdlResamplingSampleProvider(provider, SampleRate);
-        }
-
-        var result = new List<float>(SampleRate * Channels * 4);
-        var buffer = new float[SampleRate * Channels];
-        long maxSamples = (long)SampleRate * Channels * MaxDecodedSeconds;
-
-        while (true)
-        {
-            int read = provider.Read(buffer.AsSpan());
-            if (read <= 0)
-            {
-                break;
-            }
-
-            for (int i = 0; i < read && result.Count < maxSamples; i++)
-            {
-                result.Add(buffer[i]);
-            }
-
-            if (result.Count >= maxSamples)
-            {
-                break;
-            }
-        }
-
-        if (result.Count % Channels != 0)
-        {
-            result.RemoveAt(result.Count - 1);
-        }
-
-        return result.Count > 0 ? result.ToArray() : null;
     }
 
     /// <summary>
@@ -476,71 +506,6 @@ public sealed class AudioPlaybackService : IDisposable
             }
 
             return written;
-        }
-    }
-
-    /// <summary>Converts mono or multi-channel audio to interleaved stereo.</summary>
-    private sealed class StereoAdapterSampleProvider : ISampleProvider
-    {
-        private readonly ISampleProvider _source;
-        private readonly int _sourceChannels;
-        private float[] _buffer = Array.Empty<float>();
-
-        public StereoAdapterSampleProvider(ISampleProvider source)
-        {
-            _source = source;
-            _sourceChannels = Math.Max(1, source.WaveFormat.Channels);
-            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(source.WaveFormat.SampleRate, Channels);
-        }
-
-        public WaveFormat WaveFormat { get; }
-
-        public int Read(Span<float> buffer)
-        {
-            int frames = buffer.Length / Channels;
-            if (frames <= 0)
-            {
-                return 0;
-            }
-
-            int required = frames * _sourceChannels;
-            if (_buffer.Length < required)
-            {
-                _buffer = new float[required];
-            }
-
-            int read = _source.Read(_buffer.AsSpan(0, required));
-            int sourceFrames = read / _sourceChannels;
-
-            for (int frame = 0; frame < sourceFrames; frame++)
-            {
-                int baseIndex = frame * _sourceChannels;
-                float left;
-                float right;
-
-                if (_sourceChannels == 1)
-                {
-                    left = right = _buffer[baseIndex];
-                }
-                else
-                {
-                    left = _buffer[baseIndex];
-                    right = _buffer[baseIndex + 1];
-
-                    // Simple fold-down of the centre channel of a 5.1/7.1 stream.
-                    if (_sourceChannels >= 6)
-                    {
-                        float center = _buffer[baseIndex + 2] * 0.707f;
-                        left += center;
-                        right += center;
-                    }
-                }
-
-                buffer[frame * Channels] = left;
-                buffer[frame * Channels + 1] = right;
-            }
-
-            return sourceFrames * Channels;
         }
     }
 

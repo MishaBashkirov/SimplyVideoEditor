@@ -46,6 +46,8 @@ namespace SimplyVideoEditor
 
         private Point _libraryTileDragStartPoint;
         private FrameworkElement? _libraryTileDragCandidate;
+        private bool _isWindowClosed;
+        private int _previewFrameInvalidationQueued;
 
         /// <summary>Interactive handle of the picture-in-picture bounding box.</summary>
         private enum PreviewHandle
@@ -77,9 +79,17 @@ namespace SimplyVideoEditor
             PreviewElement.MouseWheel += OnPreviewMouseWheel;
 
             ViewModel.PreviewInvalidated += OnPreviewInvalidated;
+            ViewModel.PreviewRenderer.FrameReady += OnPreviewFrameReady;
             ViewModel.PropertyChanged += OnViewModelPropertyChanged;
             Timeline.ClipActivated += OnTimelineClipActivated;
+            Loaded += OnWindowLoaded;
             Closed += OnWindowClosed;
+        }
+
+        private void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            ViewModel.RequestPreviewRender();
+            PreviewElement.InvalidateVisual();
         }
 
         /// <summary>
@@ -118,6 +128,47 @@ namespace SimplyVideoEditor
             }
 
             PreviewElement.InvalidateVisual();
+        }
+
+        /// <summary>
+        /// Raised from the preview worker after a new frame is published. Coalesces
+        /// repaint requests so the UI thread only does a cheap bitmap blit per frame.
+        /// </summary>
+        private void OnPreviewFrameReady(object? sender, EventArgs e)
+        {
+            if (_isWindowClosed)
+            {
+                return;
+            }
+
+            if (Dispatcher.CheckAccess())
+            {
+                PreviewElement.InvalidateVisual();
+                return;
+            }
+
+            if (System.Threading.Interlocked.Exchange(ref _previewFrameInvalidationQueued, 1) == 1)
+            {
+                return;
+            }
+
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    System.Threading.Interlocked.Exchange(ref _previewFrameInvalidationQueued, 0);
+
+                    if (!_isWindowClosed)
+                    {
+                        PreviewElement.InvalidateVisual();
+                    }
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                // The dispatcher is shutting down; nothing left to repaint.
+                System.Threading.Interlocked.Exchange(ref _previewFrameInvalidationQueued, 0);
+            }
         }
 
         /// <summary>
@@ -1116,20 +1167,22 @@ namespace SimplyVideoEditor
             float offsetY = (info.Height - drawHeight) / 2f;
 
             // The SKElement canvas is in physical device pixels, so the letterbox fit
-            // above is DPI-independent. This transform is preview-only: compositing and
-            // export render into their own project/export-sized bitmaps.
-            canvas.Save();
-            canvas.Translate(offsetX, offsetY);
-            canvas.Scale(scale);
-
+            // above is DPI-independent. Only the already-rendered frame is blitted here;
+            // decoding and compositing happen on the PreviewRenderService worker thread.
             try
             {
-                ViewModel.RenderPreview(canvas);
+                ViewModel.PreviewRenderer.DrawReadyFrame(
+                    canvas,
+                    new SKRect(offsetX, offsetY, offsetX + drawWidth, offsetY + drawHeight));
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Preview rendering failed: {ex}");
+                Debug.WriteLine($"Preview blit failed: {ex}");
             }
+
+            canvas.Save();
+            canvas.Translate(offsetX, offsetY);
+            canvas.Scale(scale);
 
             try
             {
@@ -1253,6 +1306,9 @@ namespace SimplyVideoEditor
 
         private void OnWindowClosed(object? sender, EventArgs e)
         {
+            _isWindowClosed = true;
+            System.Threading.Interlocked.Exchange(ref _previewFrameInvalidationQueued, 0);
+
             PreviewElement.MouseLeftButtonDown -= OnPreviewMouseLeftButtonDown;
             PreviewElement.MouseMove -= OnPreviewMouseMove;
             PreviewElement.MouseLeftButtonUp -= OnPreviewMouseLeftButtonUp;
@@ -1262,7 +1318,9 @@ namespace SimplyVideoEditor
 
             Timeline.ClipActivated -= OnTimelineClipActivated;
             ViewModel.PreviewInvalidated -= OnPreviewInvalidated;
+            ViewModel.PreviewRenderer.FrameReady -= OnPreviewFrameReady;
             ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            Loaded -= OnWindowLoaded;
             ViewModel.Dispose();
         }
     }
